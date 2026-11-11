@@ -143,11 +143,11 @@
         <div class="field">
           <label for="p-base-url">Публичный базовый URL</label>
           <input type="text" id="p-base-url" spellcheck="false" autocomplete="off" placeholder="https://example.ru/opendata/7712345678-showrooms/">
-          <p class="hint">Каталог набора на сайте поставщика. Из него формируются отсутствующие текущие ссылки на данные и структуру.</p>
+          <p class="hint">Каталог набора на сайте поставщика. Из него формируются отсутствующие текущие ссылки на данные и структуру. Каталог можно указать и прямо в паспорте — в полях ссылок на данные и на версии: имя файла будет дописано автоматически.</p>
         </div>
         <div class="field">
           <label for="p-passport-url">Адрес паспорта</label>
-          <input type="text" id="p-passport-url" spellcheck="false" autocomplete="off" placeholder="по умолчанию: базовый URL + meta.csv">
+          <input type="text" id="p-passport-url" spellcheck="false" autocomplete="off" placeholder="по умолчанию: каталог набора + meta.csv">
           <p class="hint">Используется в записи реестра наборов, которая выводится в отчёте.</p>
         </div>
       </fieldset>
@@ -166,14 +166,14 @@
         <div class="field-pair">
           <div class="field">
             <label for="p-data-label">Метка версии данных (D)</label>
-            <input type="text" id="p-data-label" spellcheck="false" autocomplete="off" placeholder="по дате последнего изменения">
+            <input type="text" id="p-data-label" spellcheck="false" autocomplete="off" placeholder="по текущему времени">
           </div>
           <div class="field">
             <label for="p-structure-label">Метка версии структуры (S)</label>
-            <input type="text" id="p-structure-label" spellcheck="false" autocomplete="off" placeholder="по умолчанию">
+            <input type="text" id="p-structure-label" spellcheck="false" autocomplete="off" placeholder="автоматически">
           </div>
         </div>
-        <p class="hint">Вид метки: ГГГГММДДTЧЧмм, например 20240315T0000. Пустая метка D берётся из даты последнего изменения. Пустая метка S — последняя опубликованная структура, а для первой структуры — дата первой публикации. Для новой структуры задайте S явно.</p>
+        <p class="hint">Вид метки: ГГГГММДДTЧЧмм, например 20240315T0000. Пустые метки определяются автоматически: из версионного имени файла в «Гиперссылке (URL) на открытые данные»; для S — по последней опубликованной структуре из паспорта; иначе по текущему времени. Время запрашивается у серверов 0–3.ru.pool.ntp.org, а при их недоступности берётся из системных часов компьютера. Для новой структуры задайте S явно.</p>
         <div class="field">
           <label for="p-history">Соответствия исторических ссылок</label>
           <textarea id="p-history" rows="3" spellcheck="false" placeholder="https://example.ru/files/old.csv = data-20230110T0000-structure-20230110T0000"></textarea>

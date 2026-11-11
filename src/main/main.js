@@ -403,7 +403,8 @@ function registerIpc() {
 
 app.whenReady().then(() => {
   loadSettings();
-  // Приложение работает без сети: разрешены только локальные ресурсы окна.
+  // Окну разрешены только локальные ресурсы. Единственное сетевое обращение приложения —
+  // запрос текущего времени у серверов NTP в фоновой задаче (src/core/clock.js).
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     const ok = details.url.startsWith('file://') || details.url.startsWith('devtools://') || details.url.startsWith('chrome-extension://');
     callback({ cancel: !ok });

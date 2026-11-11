@@ -10,7 +10,8 @@ const { Diagnostics } = require('./diagnostics');
 const { openWorkbook, suitableSheets, fileSha256, BookError, SUPPORTED_EXT } = require('./workbook');
 const { PASSPORT_FIELDS, readPassportSheet, validatePassport } = require('./passport');
 const { readDatasetSheet } = require('./dataset');
-const { planPublication, defaultFileNames, STRUCTURE_EXT_OF, PASSPORT_FILE, REPORT_FILE } = require('./publication');
+const { planPublication, needsClock, isValidLabel, defaultFileNames, STRUCTURE_EXT_OF, PASSPORT_FILE, REPORT_FILE } = require('./publication');
+const { currentTime, labelFromDate } = require('./clock');
 const serialize = require('./serialize');
 const { verifyArtifacts } = require('./verify');
 const { buildReport, SCENARIO_TITLE } = require('./report');
@@ -51,6 +52,10 @@ function normalizeJob(job) {
     structureLabel: str(j.structureLabel).trim(),
     historyKeys: str(j.historyKeys).replace(/\r\n?/g, '\n'),
     previousStructurePath: str(j.previousStructurePath).trim(),
+    // Текущее время, уже полученное при проверке: выгрузка использует те же метки версий.
+    clockLabel: isValidLabel(str(j.clockLabel)) ? str(j.clockLabel) : '',
+    clockSource: j.clockSource === 'ntp' ? 'ntp' : 'system',
+    clockServer: str(j.clockServer),
   };
 }
 
@@ -112,7 +117,8 @@ function loadSource(source, title, diag) {
  * Проверка задания без записи комплекта.
  *
  * @param {object} job    параметры задания (см. normalizeJob)
- * @param {object} [hooks] { onStage(text), isCancelled() }
+ * @param {object} [hooks] { onStage(text), isCancelled(), currentTime() }
+ *   currentTime — необязательная замена источника времени: () => Promise<{ date, source, server }>
  * @returns {Promise<object>} результат; свойство artifacts (не перечислимое) содержит готовые файлы
  */
 async function runCheck(job, hooks = {}) {
@@ -138,7 +144,16 @@ async function runCheck(job, hooks = {}) {
     stage('Проверка паспорта');
     passport = readPassportSheet(pSrc.model, pCtx);
     ({ meta, dates } = validatePassport(passport, pCtx, { scenario: settings.scenario, format, standardUrl: settings.standardUrl }));
-    plan = planPublication({ passport, meta, dates, settings, format, ctx: pCtx });
+    // Метки версий, не заданные вручную и не определяемые ссылкой H, берутся из текущего времени.
+    let clock = null;
+    if (settings.clockLabel) {
+      clock = { label: settings.clockLabel, source: settings.clockSource, server: settings.clockServer };
+    } else if (needsClock(passport, settings)) {
+      stage('Получение текущего времени');
+      const now = await (hooks.currentTime || currentTime)();
+      clock = { label: labelFromDate(now.date), source: now.source === 'ntp' ? 'ntp' : 'system', server: now.server || '' };
+    }
+    plan = planPublication({ passport, meta, dates, settings, format, ctx: pCtx, clock });
   }
 
   let dataset = null;
@@ -222,6 +237,8 @@ async function runCheck(job, hooks = {}) {
     files: fileNames,
     kitDirName: plan ? plan.kitDirName : 'opendata-kit',
     labels: plan ? plan.labels : { D: null, S: null },
+    labelSources: plan ? plan.labelSources : { D: null, S: null },
+    clock: plan ? plan.clock : null,
     notes: plan ? plan.notes : [],
     registry: {
       identifier: meta.identifier || '',
@@ -312,7 +329,7 @@ function buildCheckReport(result, startedAt) {
  * Формирование комплекта: повторная проверка источников и запись.
  *
  * @param {object} job
- * @param {object} opts { outDir, replace, checked: { passportSha256, datasetSha256 } }
+ * @param {object} opts { outDir, replace, checked: { passportSha256, datasetSha256, clockLabel, clockSource, clockServer } }
  * @param {object} [hooks] { onStage, isCancelled, onTemp, beforeCommit, fs }
  * @returns {Promise<{status:string, result?:object, dir?:string, files?:object[], conflict?:object, writeError?:object}>}
  */
@@ -343,6 +360,14 @@ async function runExport(job, opts, hooks = {}) {
     if (changed.length) {
       return { status: 'source-changed', message: `После проверки изменились источники: ${changed.join(', ')}. Повторите проверку.` };
     }
+  }
+
+  // Время, полученное при проверке, используется повторно: имена файлов и ключи версий
+  // совпадают с показанными пользователю перед выгрузкой.
+  if (opts.checked && isValidLabel(String(opts.checked.clockLabel || ''))) {
+    settings.clockLabel = String(opts.checked.clockLabel);
+    settings.clockSource = opts.checked.clockSource === 'ntp' ? 'ntp' : 'system';
+    settings.clockServer = String(opts.checked.clockServer || '');
   }
 
   const result = await runCheck(settings, hooks);

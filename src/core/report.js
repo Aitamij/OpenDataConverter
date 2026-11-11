@@ -7,6 +7,7 @@
 
 const { LEVEL_TEXT } = require('./diagnostics');
 const { toCsv } = require('./serialize');
+const { describeClockSource } = require('./clock');
 
 /** Первая строка отчёта; по ней приложение узнаёт собственный комплект. */
 const REPORT_SIGNATURE = 'Отчёт о проверке — Конвертер открытых данных';
@@ -66,8 +67,17 @@ function buildReport({ result, run, kitFiles }) {
     L.push(`Имя файла структуры: ${s.manual.structureFileName || 'по умолчанию'}`);
   }
   L.push(`URL версии методических рекомендаций: ${s.standardUrl || 'не задан'}`);
-  L.push(`Метка версии данных (D): ${result.labels.D || 'не определена'}${s.dataLabel ? '' : ' (по дате последнего изменения)'}`);
-  L.push(`Метка версии структуры (S): ${result.labels.S || 'не определена'}${s.structureLabel ? '' : ' (по умолчанию)'}`);
+  const labelSource = (which) => {
+    const source = result.labelSources ? result.labelSources[which] : null;
+    if (source === 'manual') return ' (задана в параметрах)';
+    if (source === 'passport') return ' (из имени файла в ссылке на открытые данные)';
+    if (source === 'published') return ' (последняя опубликованная структура из паспорта)';
+    if (source === 'data') return ' (совпадает с меткой D)';
+    if (source === 'clock') return ` (текущее время: ${describeClockSource(result.clock)})`;
+    return '';
+  };
+  L.push(`Метка версии данных (D): ${result.labels.D || 'не определена'}${labelSource('D')}`);
+  L.push(`Метка версии структуры (S): ${result.labels.S || 'не определена'}${labelSource('S')}`);
   L.push(`Текстовые столбцы: ${s.textColumns || 'не заданы'}`);
   if (s.historyKeys.trim()) {
     L.push('Соответствия исторических ссылок:');

@@ -384,9 +384,14 @@
 
   async function doExport(replaceKit) {
     if (state.phase !== 'ready' || !state.outDir.trim()) return;
+    const clock = state.result.clock || {};
     const checked = {
       passportSha256: state.result.sources.passport.sha256,
       datasetSha256: state.result.sources.dataset.sha256,
+      // Время, полученное при проверке: выгрузка использует те же метки версий и имена файлов.
+      clockLabel: clock.label || '',
+      clockSource: clock.source || '',
+      clockServer: clock.server || '',
     };
     state.phase = 'exporting';
     state.committing = false;
@@ -601,7 +606,18 @@
       }),
     ];
     if (r.labels && (r.labels.D || r.labels.S)) {
-      checkNodes.push(el('p', { class: 'hint', text: `Метки версий: D = ${r.labels.D || 'не определена'}, S = ${r.labels.S || 'не определена'}.` }));
+      const sourceText = (which) => {
+        const source = r.labelSources ? r.labelSources[which] : null;
+        if (source === 'manual') return ' (задана в параметрах)';
+        if (source === 'passport') return ' (из имени файла в ссылке на открытые данные)';
+        if (source === 'published') return ' (последняя опубликованная структура)';
+        if (source === 'data') return ' (совпадает с меткой D)';
+        if (source === 'clock') return r.clock && r.clock.source === 'ntp' ? ` (текущее время, сервер ${r.clock.server})` : ' (текущее время, системные часы компьютера)';
+        return '';
+      };
+      checkNodes.push(
+        el('p', { class: 'hint', text: `Метки версий: D = ${r.labels.D || 'не определена'}${sourceText('D')}; S = ${r.labels.S || 'не определена'}${sourceText('S')}.` })
+      );
     }
     for (const note of r.notes || []) checkNodes.push(el('p', { class: 'hint', text: note }));
     if (r.registry && r.registry.identifier) {

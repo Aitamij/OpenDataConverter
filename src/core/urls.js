@@ -2,9 +2,10 @@
 /**
  * Работа со ссылками паспорта (раздел 5 ТЗ, «Правила работы со ссылками»).
  *
- * Используются только абсолютные HTTP(S) URL. Ссылка на каталог и путь вида
- * файл.csv/другой-файл.csv не считаются прямыми ссылками. Эквивалентные
- * Unicode- и ASCII-представления IDN-домена считаются одним адресом.
+ * Используются только абсолютные HTTP(S) URL. Путь вида файл.csv/другой-файл.csv
+ * прямой ссылкой не считается. В полях паспорта H, P и Q вместо прямой ссылки можно
+ * указать каталог набора на сайте: имя файла дописывается при конвертировании.
+ * Эквивалентные Unicode- и ASCII-представления IDN-домена считаются одним адресом.
  */
 
 const DATA_EXT = ['csv', 'xml', 'json'];
@@ -94,6 +95,31 @@ function parseBaseUrl(text) {
 }
 
 /**
+ * Ссылка поля паспорта: прямая ссылка на файл либо каталог на сайте.
+ * Каталогом считается адрес, оканчивающийся на «/», и адрес, последний сегмент
+ * которого не имеет расширения.
+ * @returns {object} для файла — результат parseDirectUrl с kind: 'file';
+ *   для каталога — { ok, kind: 'dir', original, base (с завершающим «/»), href }.
+ */
+function parseSiteUrl(text) {
+  const direct = parseDirectUrl(text);
+  if (direct.ok) return Object.assign(direct, { kind: 'file' });
+  if (direct.problems.length === 1 && direct.problems[0].code === 'E402') {
+    const dir = parseBaseUrl(direct.original);
+    if (dir.ok && !dir.empty) {
+      return { ok: true, kind: 'dir', original: direct.original, base: dir.base, href: normalizeUrl(dir.base), problems: [] };
+    }
+  }
+  return direct;
+}
+
+/** Каталог прямой ссылки: адрес до имени файла включительно с «/». */
+function directoryOf(url) {
+  const text = String(url);
+  return text.slice(0, text.lastIndexOf('/') + 1);
+}
+
+/**
  * Список URL ячейки с учётом гиперссылок.
  * Если у ячейки есть цель гиперссылки, используется она; когда текст ячейки тоже
  * является URL и расходится с целью, возвращается проблема E406.
@@ -140,4 +166,4 @@ function clip(s) {
   return t.length > 140 ? t.slice(0, 137) + '…' : t;
 }
 
-module.exports = { parseDirectUrl, parseBaseUrl, normalizeUrl, sameUrl, cellUrls, DATA_EXT, STRUCTURE_EXT, clip };
+module.exports = { parseDirectUrl, parseSiteUrl, parseBaseUrl, directoryOf, normalizeUrl, sameUrl, cellUrls, DATA_EXT, STRUCTURE_EXT, clip };
