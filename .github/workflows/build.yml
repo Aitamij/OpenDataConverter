@@ -1,0 +1,128 @@
+name: Сборка и проверка
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Проверки ядра (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  build:
+    name: Три поставки
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Инструменты сборки
+        run: sudo apt-get update && sudo apt-get install -y build-essential unzip squashfs-tools xvfb
+      - run: npm ci
+      - run: npm run build
+      - name: Сквозная проверка окна собранного приложения
+        run: |
+          mkdir -p "$RUNNER_TEMP/Путь с пробелами"
+          tar -xzf dist/OpenDataConverter-*-linux-x86_64.tar.gz -C "$RUNNER_TEMP/Путь с пробелами"
+          APP="$(echo "$RUNNER_TEMP/Путь с пробелами"/OpenDataConverter-*-linux-x86_64)"
+          chmod -R a-w "$APP"
+          xvfb-run -a node test-gui/run.js --exe "$APP/OpenDataConverter"
+          ELECTRON_RUN_AS_NODE=1 "$APP/OpenDataConverter" test-build/run-core.js build-check/linux
+          cat build-check/linux/run.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: builds
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.AppImage
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: check-linux
+          path: |
+            build-check/linux/sums.txt
+            build-check/linux/run.log
+
+  windows:
+    name: Поставка для Windows
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: builds
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: check-linux
+          path: build-check/linux
+      - name: Распаковка
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\Путь с пробелами" | Out-Null
+          Expand-Archive -Path (Get-ChildItem dist\*.zip).FullName -DestinationPath "$env:RUNNER_TEMP\Путь с пробелами"
+          $app = (Get-ChildItem "$env:RUNNER_TEMP\Путь с пробелами" -Directory)[0].FullName
+          "ODC_EXE=$app\OpenDataConverter.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Побайтная сверка с результатом сборки для Linux
+        shell: pwsh
+        run: |
+          $env:ELECTRON_RUN_AS_NODE = "1"
+          $p = Start-Process -FilePath $env:ODC_EXE -ArgumentList "test-build\run-core.js", "build-check\windows" -Wait -PassThru
+          Remove-Item Env:ELECTRON_RUN_AS_NODE
+          Get-Content build-check\windows\run.log
+          if ($p.ExitCode -ne 0) { exit 1 }
+          node test-build/compare.js build-check/linux build-check/windows
+      - name: Сквозная проверка окна
+        # Сценарий отлаживался на Linux; на Windows он пока не запускался, поэтому не блокирует сборку.
+        continue-on-error: true
+        run: node test-gui/run.js --exe "${{ env.ODC_EXE }}"
+
+  release:
+    name: Черновик выпуска
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: builds
+          path: dist
+      - name: Черновик выпуска с поставками и контрольными суммами
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum -c SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "OpenDataConverter ${GITHUB_REF_NAME#v}" \
+            --notes "Контрольные суммы SHA-256 — в файле SHA256SUMS.txt. Проверенные системы и графические окружения — в docs/TEST_PROTOCOL.md." \
+            *.zip *.tar.gz *.AppImage SHA256SUMS.txt

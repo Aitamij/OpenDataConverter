@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="#1d5fbf"/>
+  <!-- таблица -->
+  <rect x="48" y="44" width="160" height="84" rx="10" fill="#ffffff"/>
+  <rect x="48" y="44" width="160" height="26" rx="10" fill="#cfe0fa"/>
+  <rect x="48" y="60" width="160" height="10" fill="#cfe0fa"/>
+  <g stroke="#1d5fbf" stroke-width="6">
+    <line x1="48" y1="72" x2="208" y2="72"/>
+    <line x1="48" y1="100" x2="208" y2="100"/>
+    <line x1="101" y1="44" x2="101" y2="128"/>
+    <line x1="155" y1="44" x2="155" y2="128"/>
+  </g>
+  <!-- стрелка -->
+  <path d="M128 136 v26 M112 152 l16 16 l16 -16" fill="none" stroke="#ffffff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- строки машиночитаемого файла -->
+  <g stroke="#ffffff" stroke-width="12" stroke-linecap="round">
+    <line x1="56" y1="188" x2="200" y2="188"/>
+    <line x1="56" y1="214" x2="160" y2="214"/>
+  </g>
+</svg>

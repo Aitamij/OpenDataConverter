@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenDataConverter
+Name[ru]=Конвертер открытых данных
+GenericName[ru]=Подготовка наборов открытых данных
+Comment=Convert ODS, XLS and XLSX workbooks into open data publication kits
+Comment[ru]=Паспорт, набор и структура открытых данных из книг ODS, XLS, XLSX
+Exec=OpenDataConverter %F
+Icon=opendataconverter
+Terminal=false
+Categories=Office;Utility;
+StartupWMClass=OpenDataConverter

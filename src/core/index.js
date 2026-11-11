@@ -1,0 +1,409 @@
+'use strict';
+/**
+ * Ядро конвертера: чтение книг, проверка, формирование и запись комплекта.
+ * Не зависит от графического интерфейса и используется во всех сборках.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { Diagnostics } = require('./diagnostics');
+const { openWorkbook, suitableSheets, fileSha256, BookError, SUPPORTED_EXT } = require('./workbook');
+const { PASSPORT_FIELDS, readPassportSheet, validatePassport } = require('./passport');
+const { readDatasetSheet } = require('./dataset');
+const { planPublication, defaultFileNames, STRUCTURE_EXT_OF, PASSPORT_FILE, REPORT_FILE } = require('./publication');
+const serialize = require('./serialize');
+const { verifyArtifacts } = require('./verify');
+const { buildReport, SCENARIO_TITLE } = require('./report');
+const { writeKit, WriteError, cleanupTemp, inspectTarget } = require('./writer');
+
+const APP_VERSION = require('../../package.json').version;
+const FORMATS = ['csv', 'xml', 'json'];
+const SCENARIOS = ['manual', 'parser'];
+const PREVIEW_ROWS = 20;
+/** Минимальное число записей: § 6.2.3 (ручная загрузка) и § 6.3.2.2 (HTML-парсер) методических рекомендаций. */
+const MIN_RECORDS = { manual: 2, parser: 10 };
+const MIN_FIELDS = 2;
+const DEFAULT_TEXT_COLUMNS = 'КЛАДР';
+
+class CancelledError extends Error {
+  constructor() {
+    super('Операция отменена');
+    this.cancelled = true;
+  }
+}
+
+/** Приведение параметров задания к полному виду со значениями по умолчанию. */
+function normalizeJob(job) {
+  const j = job || {};
+  const str = (v) => (v == null ? '' : String(v));
+  const manual = j.manual || {};
+  return {
+    format: FORMATS.includes(j.format) ? j.format : 'csv',
+    scenario: SCENARIOS.includes(j.scenario) ? j.scenario : 'manual',
+    passport: { path: str(j.passport && j.passport.path), sheet: str(j.passport && j.passport.sheet) },
+    dataset: { path: str(j.dataset && j.dataset.path), sheet: str(j.dataset && j.dataset.sheet) },
+    textColumns: j.textColumns === undefined ? DEFAULT_TEXT_COLUMNS : str(j.textColumns).trim(),
+    manual: { dataFileName: str(manual.dataFileName).trim(), structureFileName: str(manual.structureFileName).trim() },
+    baseUrl: str(j.baseUrl).trim(),
+    passportUrl: str(j.passportUrl).trim(),
+    standardUrl: str(j.standardUrl).trim(),
+    dataLabel: str(j.dataLabel).trim(),
+    structureLabel: str(j.structureLabel).trim(),
+    historyKeys: str(j.historyKeys).replace(/\r\n?/g, '\n'),
+    previousStructurePath: str(j.previousStructurePath).trim(),
+  };
+}
+
+/**
+ * Сведения о книге для интерфейса: формат и список листов.
+ * @returns {{ok:boolean, fileName:string, kind?:string, sheets?:object[], suitable?:string[], error?:{code:string,message:string}}}
+ */
+function inspectBook(filePath) {
+  const fileName = path.basename(filePath);
+  try {
+    const book = openWorkbook(filePath);
+    return { ok: true, fileName, kind: book.kind, sheets: book.sheets, suitable: suitableSheets(book) };
+  } catch (e) {
+    if (e instanceof BookError) return { ok: false, fileName, error: { code: e.code, message: e.message } };
+    return { ok: false, fileName, error: { code: 'E105', message: `«${fileName}»: ${e.message}` } };
+  }
+}
+
+/** Открытие книги и выбор листа с записью диагностики. */
+function loadSource(source, title, diag) {
+  const info = { path: source.path, fileName: source.path ? path.basename(source.path) : '', sheet: '', kind: '', sha256: '', model: null };
+  if (!source.path) {
+    diag.add('E101', { rule: title }, 'книга не выбрана');
+    return info;
+  }
+  let book;
+  try {
+    book = openWorkbook(source.path);
+  } catch (e) {
+    const code = e instanceof BookError ? e.code : 'E105';
+    diag.add(code, { book: info.fileName }, e instanceof BookError ? e.message.replace(/^«[^»]*»:\s*/, '') : e.message);
+    return info;
+  }
+  info.kind = book.kind;
+  info.sha256 = book.sha256;
+  const suitable = suitableSheets(book);
+  const visible = book.sheets.filter((s) => s.visible).map((s) => s.name);
+  let sheetName = source.sheet;
+  if (sheetName) {
+    if (!visible.includes(sheetName)) {
+      diag.add('E106', { book: info.fileName, sheet: sheetName }, `лист «${sheetName}»; видимые листы: ${visible.map((n) => '«' + n + '»').join(', ') || 'нет'}`);
+      return info;
+    }
+  } else if (suitable.length === 1) {
+    sheetName = suitable[0];
+  } else if (suitable.length === 0) {
+    diag.add('E108', { book: info.fileName });
+    return info;
+  } else {
+    diag.add('E107', { book: info.fileName }, suitable.map((n) => '«' + n + '»').join(', '));
+    return info;
+  }
+  info.sheet = sheetName;
+  info.model = book.getSheet(sheetName);
+  return info;
+}
+
+/**
+ * Проверка задания без записи комплекта.
+ *
+ * @param {object} job    параметры задания (см. normalizeJob)
+ * @param {object} [hooks] { onStage(text), isCancelled() }
+ * @returns {Promise<object>} результат; свойство artifacts (не перечислимое) содержит готовые файлы
+ */
+async function runCheck(job, hooks = {}) {
+  const settings = normalizeJob(job);
+  const diag = new Diagnostics();
+  const stage = (text) => {
+    if (hooks.isCancelled && hooks.isCancelled()) throw new CancelledError();
+    if (hooks.onStage) hooks.onStage(text);
+  };
+  const format = settings.format;
+
+  stage('Чтение книги паспорта');
+  const pSrc = loadSource(settings.passport, 'Паспорт', diag);
+  stage('Чтение книги набора данных');
+  const dSrc = loadSource(settings.dataset, 'Набор данных', diag);
+
+  let passport = null;
+  let meta = {};
+  let dates = {};
+  let plan = null;
+  const pCtx = { diag, book: pSrc.fileName, sheet: pSrc.sheet };
+  if (pSrc.model) {
+    stage('Проверка паспорта');
+    passport = readPassportSheet(pSrc.model, pCtx);
+    ({ meta, dates } = validatePassport(passport, pCtx, { scenario: settings.scenario, format, standardUrl: settings.standardUrl }));
+    plan = planPublication({ passport, meta, dates, settings, format, ctx: pCtx });
+  }
+
+  let dataset = null;
+  const dCtx = { diag, book: dSrc.fileName, sheet: dSrc.sheet };
+  if (dSrc.model) {
+    stage('Проверка набора данных');
+    dataset = readDatasetSheet(dSrc.model, dCtx, { textColumns: settings.textColumns });
+    if (dataset) {
+      const minRecords = MIN_RECORDS[settings.scenario];
+      if (dataset.rows.length < minRecords) {
+        const basis = settings.scenario === 'parser' ? '§ 6.3.2.2 методических рекомендаций' : 'правило конвертера на основе § 6.2.3 методических рекомендаций';
+        diag.add('E307', { book: dSrc.fileName, sheet: dSrc.sheet, rule: `минимум записей: ${minRecords}` }, `записей ${dataset.rows.length}, требуется не менее ${minRecords} (${basis})`);
+      }
+      if (dataset.ncols < MIN_FIELDS) {
+        diag.add('E308', { book: dSrc.fileName, sheet: dSrc.sheet, rule: `минимум полей: ${MIN_FIELDS}` }, `полей ${dataset.ncols}`);
+      }
+      if (format === 'xml') checkXmlCharacters(dataset, dCtx);
+    }
+  }
+
+  // ── Формирование файлов ────────────────────────────────────────────────
+  const fileNames = plan ? plan.fileNames : { passport: PASSPORT_FILE, data: null, structure: null, report: REPORT_FILE };
+  if (!plan) {
+    const d = defaultFileNames(format);
+    if (settings.scenario === 'manual') {
+      fileNames.data = settings.manual.dataFileName || d.data;
+      fileNames.structure = settings.manual.structureFileName || d.structure;
+    }
+  }
+  let artifacts = null;
+  let structureText = null;
+  if (dataset) {
+    stage('Формирование файлов набора и структуры');
+    let dataText;
+    if (format === 'csv') {
+      dataText = serialize.datasetCsv(dataset);
+      structureText = serialize.structureCsv(dataset);
+    } else if (format === 'xml') {
+      dataText = serialize.datasetXml(dataset);
+      structureText = serialize.structureXsd(dataset);
+    } else {
+      dataText = serialize.datasetJson(dataset);
+      structureText = serialize.structureJsonSchema(dataset);
+    }
+    checkPreviousStructure(settings, plan, structureText, diag);
+    if (plan && !diag.hasErrors() && fileNames.data && fileNames.structure) {
+      const rows = serialize.metaRows(meta, plan.versionRows);
+      const buffers = {
+        passport: Buffer.from(serialize.toCsv(rows), 'utf8'),
+        data: Buffer.from(dataText, 'utf8'),
+        structure: Buffer.from(structureText, 'utf8'),
+      };
+      stage('Контрольное чтение сформированных файлов');
+      const ok = await verifyArtifacts({
+        format,
+        dataset,
+        metaRows: rows,
+        buffers,
+        names: fileNames,
+        fail: (message, code) => diag.add(code || 'E510', { rule: 'контрольная проверка файлов' }, message),
+      });
+      if (ok && !diag.hasErrors()) artifacts = buffers;
+    }
+  }
+  if (hooks.isCancelled && hooks.isCancelled()) throw new CancelledError();
+
+  const result = {
+    ok: !diag.hasErrors() && artifacts !== null,
+    appVersion: APP_VERSION,
+    settings,
+    format,
+    scenario: settings.scenario,
+    scenarioTitle: SCENARIO_TITLE[settings.scenario],
+    counts: {
+      errors: diag.errors,
+      warnings: diag.warnings,
+      records: dataset ? dataset.rows.length : null,
+      fields: dataset ? dataset.ncols : null,
+    },
+    diagnostics: diag.toList(),
+    files: fileNames,
+    kitDirName: plan ? plan.kitDirName : 'opendata-kit',
+    labels: plan ? plan.labels : { D: null, S: null },
+    notes: plan ? plan.notes : [],
+    registry: {
+      identifier: meta.identifier || '',
+      title: meta.title || '',
+      url: plan ? plan.passportUrl || '' : '',
+      format: meta.format || '',
+    },
+    sources: {
+      passport: { path: pSrc.path, fileName: pSrc.fileName, sheet: pSrc.sheet, kind: pSrc.kind, sha256: pSrc.sha256 },
+      dataset: { path: dSrc.path, fileName: dSrc.fileName, sheet: dSrc.sheet, kind: dSrc.kind, sha256: dSrc.sha256 },
+    },
+    preview: buildPreview(passport, meta, plan, dataset),
+  };
+  Object.defineProperty(result, 'artifacts', { value: artifacts, enumerable: false });
+  return result;
+}
+
+/** Символы, которые нельзя записать в XML 1.0. */
+function checkXmlCharacters(dataset, ctx) {
+  const { cellAddr } = require('./values');
+  const report = (text, cell) => {
+    const cp = serialize.findInvalidXmlChar(text);
+    if (cp !== null) {
+      ctx.diag.add('E116', { book: ctx.book, sheet: ctx.sheet, cell }, `символ U+${cp.toString(16).toUpperCase().padStart(4, '0')} нельзя записать в XML 1.0`);
+    }
+  };
+  dataset.headers.forEach((h, c) => report(h, cellAddr(0, c)));
+  dataset.descriptions.forEach((d, c) => report(d, cellAddr(1, c)));
+  dataset.rows.forEach((row, i) => row.forEach((v, c) => report(v, cellAddr(dataset.rowNumbers[i], c))));
+}
+
+/** Сверка с файлом прежней структуры, если версия структуры используется повторно. */
+function checkPreviousStructure(settings, plan, structureText, diag) {
+  if (!settings.previousStructurePath) return;
+  const rule = { rule: 'Параметры: файл прежней структуры' };
+  let previous;
+  try {
+    previous = fs.readFileSync(settings.previousStructurePath);
+  } catch (e) {
+    diag.add('E429', rule, `«${settings.previousStructurePath}»: ${e.code || e.message}`);
+    return;
+  }
+  if (!plan || !plan.structureReused) return; // выпускается новая версия структуры — сверка не требуется
+  if (!previous.equals(Buffer.from(structureText, 'utf8'))) {
+    diag.add('E423', rule, `сформированная структура не совпадает с файлом «${path.basename(settings.previousStructurePath)}», а метка S = ${plan.labels.S} уже опубликована`);
+  }
+}
+
+function buildPreview(passport, meta, plan, dataset) {
+  const preview = { passport: [], meta: [], headers: [], descriptions: [], rows: [], totalRows: 0, previewLimit: PREVIEW_ROWS, structure: [] };
+  if (passport) {
+    for (const field of PASSPORT_FIELDS) {
+      const entry = passport.fields[field.id];
+      let target = field.key || '';
+      if (field.id === 'dataUrl') target = 'текущая запись data-…-structure-…';
+      if (field.id === 'structureDesc') target = 'текущая запись structure-… (описание — в предпросмотре)';
+      if (field.id === 'dataVersions') target = 'записи data-…-structure-…';
+      if (field.id === 'structureVersions') target = 'записи structure-…';
+      preview.passport.push({
+        n: field.n,
+        header: field.header,
+        cell: entry ? entry.addr : '',
+        value: entry ? entry.text : '',
+        found: !!entry,
+        target,
+        metaValue: field.key && meta[field.key] !== undefined ? meta[field.key] : '',
+      });
+    }
+    if (plan) preview.meta = serialize.metaRows(meta, plan.versionRows);
+  }
+  if (dataset) {
+    const ids = serialize.fieldIds(dataset.ncols);
+    preview.headers = dataset.headers;
+    preview.descriptions = dataset.descriptions;
+    preview.rows = dataset.rows.slice(0, PREVIEW_ROWS);
+    preview.totalRows = dataset.rows.length;
+    preview.structure = dataset.headers.map((h, i) => ({ n: i + 1, id: ids[i], ru: h, en: dataset.descriptions[i], format: serialize.FIELD_FORMAT }));
+  }
+  return preview;
+}
+
+/** Текст отчёта для режима «Проверить» и для сохранения отчёта при ошибках. */
+function buildCheckReport(result, startedAt) {
+  return buildReport({ result, run: { appVersion: APP_VERSION, startedAt: startedAt || new Date(), operation: 'check' } });
+}
+
+/**
+ * Формирование комплекта: повторная проверка источников и запись.
+ *
+ * @param {object} job
+ * @param {object} opts { outDir, replace, checked: { passportSha256, datasetSha256 } }
+ * @param {object} [hooks] { onStage, isCancelled, onTemp, beforeCommit, fs }
+ * @returns {Promise<{status:string, result?:object, dir?:string, files?:object[], conflict?:object, writeError?:object}>}
+ */
+async function runExport(job, opts, hooks = {}) {
+  const settings = normalizeJob(job);
+  const startedAt = opts.startedAt || new Date();
+  const stage = (text) => {
+    if (hooks.isCancelled && hooks.isCancelled()) throw new CancelledError();
+    if (hooks.onStage) hooks.onStage(text);
+  };
+
+  // Перед записью источники должны соответствовать проверенной версии.
+  if (opts.checked) {
+    stage('Сверка источников с проверенной версией');
+    const changed = [];
+    for (const [title, src, expected] of [
+      ['паспорта', settings.passport, opts.checked.passportSha256],
+      ['набора данных', settings.dataset, opts.checked.datasetSha256],
+    ]) {
+      let actual = null;
+      try {
+        actual = fileSha256(src.path);
+      } catch (e) {
+        actual = null;
+      }
+      if (!expected || actual !== expected) changed.push(`книга ${title} «${path.basename(src.path)}»`);
+    }
+    if (changed.length) {
+      return { status: 'source-changed', message: `После проверки изменились источники: ${changed.join(', ')}. Повторите проверку.` };
+    }
+  }
+
+  const result = await runCheck(settings, hooks);
+  if (!result.ok) return { status: 'invalid', result };
+
+  const a = result.artifacts;
+  const kitFiles = [
+    { name: result.files.passport, data: a.passport },
+    { name: result.files.data, data: a.data },
+    { name: result.files.structure, data: a.structure },
+  ];
+  const crypto = require('crypto');
+  const listed = kitFiles.map((f) => ({ name: f.name, size: f.data.length, sha256: crypto.createHash('sha256').update(f.data).digest('hex') }));
+  const kitDir = path.join(opts.outDir || '', result.kitDirName);
+  const reportText = buildReport({ result, run: { appVersion: APP_VERSION, startedAt, operation: 'export', kitDir }, kitFiles: listed });
+  kitFiles.push({ name: result.files.report, data: Buffer.from(reportText, 'utf8') });
+
+  stage('Запись файлов во временный каталог');
+  try {
+    const written = writeKit({
+      outDir: opts.outDir,
+      kitName: result.kitDirName,
+      files: kitFiles,
+      replace: !!opts.replace,
+      fs: hooks.fs,
+      hooks: {
+        onTemp: hooks.onTemp,
+        isCancelled: hooks.isCancelled,
+        beforeCommit: () => {
+          if (hooks.beforeCommit) hooks.beforeCommit();
+          if (hooks.onStage) hooks.onStage('Публикация готового комплекта');
+        },
+      },
+    });
+    if (written.status === 'cancelled') throw new CancelledError();
+    if (written.status === 'conflict') return { status: 'conflict', result, conflict: written };
+    return { status: 'written', result, dir: written.dir, files: written.files, replaced: written.replaced, reportText };
+  } catch (e) {
+    if (e instanceof WriteError) {
+      return { status: 'write-error', result, writeError: { code: e.code, message: e.message } };
+    }
+    throw e;
+  }
+}
+
+module.exports = {
+  APP_VERSION,
+  FORMATS,
+  SCENARIOS,
+  SUPPORTED_EXT,
+  STRUCTURE_EXT_OF,
+  DEFAULT_TEXT_COLUMNS,
+  MIN_RECORDS,
+  PREVIEW_ROWS,
+  normalizeJob,
+  inspectBook,
+  runCheck,
+  runExport,
+  buildCheckReport,
+  defaultFileNames,
+  cleanupTemp,
+  inspectTarget,
+  CancelledError,
+};

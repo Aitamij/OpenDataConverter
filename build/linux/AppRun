@@ -1,0 +1,4 @@
+#!/bin/sh
+# Точка входа AppImage: путь к приложению определяется относительно самого AppRun.
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/lib/opendataconverter/OpenDataConverter" "$@"

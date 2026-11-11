@@ -1,0 +1,42 @@
+{
+  "name": "opendata-converter",
+  "productName": "OpenDataConverter",
+  "version": "1.0.0",
+  "description": "Конвертер открытых данных: книги ODS/XLS/XLSX → паспорт meta.csv, набор и структура в CSV, XML или JSON",
+  "license": "MIT",
+  "private": true,
+  "main": "src/main/main.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/acceptance.test.js test/core.test.js",
+    "cli": "node src/cli.js",
+    "fixtures": "python3 tools/make_fixtures.py",
+    "docs:diagnostics": "node tools/gen-diagnostics-doc.js",
+    "build": "node build/build.js all",
+    "build:win": "node build/build.js win",
+    "build:linux": "node build/build.js linux",
+    "test:gui": "node test-gui/run.js",
+    "checksums": "node build/build.js checksums"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ajv-draft-04": "1.0.0",
+    "csv-parse": "7.0.3",
+    "fflate": "0.8.3",
+    "saxes": "6.0.0",
+    "xlsx": "npm:@e965/xlsx@0.20.3",
+    "xmllint-wasm": "5.3.0"
+  },
+  "devDependencies": {
+    "@electron/get": "5.1.0",
+    "electron": "45.3.0",
+    "marked": "18.2.0",
+    "pe-library": "2.0.1",
+    "playwright-core": "1.65.0",
+    "resedit": "3.1.0",
+    "yazl": "3.3.1"
+  }
+}

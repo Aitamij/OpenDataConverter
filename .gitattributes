@@ -1,0 +1,10 @@
+# Исходные тексты хранятся и извлекаются с окончаниями строк LF на всех системах:
+# от этого зависит побайтная воспроизводимость сборки.
+* text=auto eol=lf
+
+*.xlsx binary
+*.xls binary
+*.ods binary
+*.png binary
+*.ico binary
+build/appimage/runtime-x86_64 binary

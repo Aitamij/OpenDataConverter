@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Конвертер открытых данных</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+  <main class="content" id="content" tabindex="-1">
+    <header class="page-head">
+      <h1>Конвертер открытых данных</h1>
+      <p class="lead">Паспорт и таблица из книг ODS, XLS, XLSX — в комплект для публикации: паспорт meta.csv, набор, структура и отчёт о проверке.</p>
+    </header>
+
+    <section class="step" aria-labelledby="h-passport">
+      <div class="step-label"><span class="step-num" aria-hidden="true">1</span><h2 id="h-passport">Паспорт</h2></div>
+      <div class="step-body">
+        <div class="file-row">
+          <button type="button" class="btn" id="btn-passport">Выбрать файл…</button>
+          <div class="file-info" id="passport-info" aria-live="polite"><span class="muted">Книга с паспортом набора не выбрана</span></div>
+        </div>
+        <div class="sheet-row" id="passport-sheet-row" hidden>
+          <label for="passport-sheet">Лист</label>
+          <select id="passport-sheet"></select>
+        </div>
+      </div>
+    </section>
+
+    <section class="step" aria-labelledby="h-dataset">
+      <div class="step-label"><span class="step-num" aria-hidden="true">2</span><h2 id="h-dataset">Набор данных</h2></div>
+      <div class="step-body">
+        <div class="file-row">
+          <button type="button" class="btn" id="btn-dataset">Выбрать файл…</button>
+          <div class="file-info" id="dataset-info" aria-live="polite"><span class="muted">Книга с таблицей записей не выбрана</span></div>
+        </div>
+        <div class="sheet-row" id="dataset-sheet-row" hidden>
+          <label for="dataset-sheet">Лист</label>
+          <select id="dataset-sheet"></select>
+        </div>
+      </div>
+    </section>
+
+    <section class="step" aria-labelledby="h-format">
+      <div class="step-label"><span class="step-num" aria-hidden="true">3</span><h2 id="h-format">Формат набора</h2></div>
+      <div class="step-body">
+        <div class="inline-row">
+          <select id="format" aria-labelledby="h-format" aria-describedby="format-hint">
+            <option value="csv">CSV</option>
+            <option value="xml">XML</option>
+            <option value="json">JSON</option>
+          </select>
+          <span class="hint" id="format-hint"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="step" aria-labelledby="h-out">
+      <div class="step-label"><span class="step-num" aria-hidden="true">4</span><h2 id="h-out">Папка результата</h2></div>
+      <div class="step-body">
+        <div class="path-row">
+          <input type="text" id="out-dir" aria-labelledby="h-out" aria-describedby="out-hint" placeholder="Папка, в которой будет создан каталог комплекта" spellcheck="false" autocomplete="off">
+          <button type="button" class="btn" id="btn-out">Выбрать папку…</button>
+        </div>
+        <p class="hint" id="out-hint"></p>
+      </div>
+    </section>
+
+    <section class="step" aria-labelledby="h-params">
+      <div class="step-label"><span class="step-num" aria-hidden="true">5</span><h2 id="h-params">Параметры</h2></div>
+      <div class="step-body">
+        <div class="inline-row">
+          <button type="button" class="btn btn-link" id="btn-params">Изменить параметры…</button>
+          <span class="hint" id="params-summary"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="step result" aria-labelledby="h-result">
+      <div class="step-label"><span class="step-num" aria-hidden="true">6</span><h2 id="h-result">Результат</h2></div>
+      <div class="step-body">
+        <div id="result-status" class="status status-idle" role="status" aria-live="polite">Проверка не выполнялась.</div>
+        <dl class="counts" id="result-counts" hidden>
+          <div><dt>Записей</dt><dd id="c-records">—</dd></div>
+          <div><dt>Полей</dt><dd id="c-fields">—</dd></div>
+          <div><dt>Ошибок</dt><dd id="c-errors">—</dd></div>
+          <div><dt>Предупреждений</dt><dd id="c-warnings">—</dd></div>
+        </dl>
+        <div id="result-files" class="files" hidden></div>
+        <div class="result-actions">
+          <button type="button" class="btn" id="btn-details" disabled>Подробнее…</button>
+          <button type="button" class="btn" id="btn-save-report" disabled>Сохранить отчёт…</button>
+          <button type="button" class="btn" id="btn-open-folder" hidden>Открыть папку</button>
+        </div>
+        <div id="result-diagnostics"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="actions" aria-label="Действия">
+    <div class="progress" id="progress" hidden>
+      <div class="progress-bar" aria-hidden="true"><span></span></div>
+      <span id="progress-text" role="status" aria-live="polite"></span>
+    </div>
+    <div class="actions-hint" id="actions-hint"></div>
+    <div class="actions-buttons">
+      <button type="button" class="btn" id="btn-cancel" hidden>Отмена</button>
+      <button type="button" class="btn btn-secondary" id="btn-check" disabled>Проверить</button>
+      <button type="button" class="btn btn-primary" id="btn-export" disabled>Сформировать комплект</button>
+    </div>
+  </footer>
+</div>
+
+<!-- Параметры -->
+<dialog id="dlg-params" aria-labelledby="dlg-params-title">
+  <form method="dialog" id="params-form" novalidate>
+    <header class="dlg-head"><h2 id="dlg-params-title">Параметры</h2></header>
+    <div class="dlg-body">
+      <fieldset>
+        <legend>Сценарий подготовки</legend>
+        <label class="radio"><input type="radio" name="scenario" value="manual"> <span><b>Ручная загрузка</b> — файлы загружаются на Портал открытых данных в личном кабинете поставщика</span></label>
+        <label class="radio"><input type="radio" name="scenario" value="parser"> <span><b>Импорт через HTML-парсер</b> — файлы размещаются на сайте поставщика под версионными именами</span></label>
+      </fieldset>
+
+      <fieldset data-scenario="manual">
+        <legend>Имена файлов</legend>
+        <div class="field">
+          <label for="p-data-name">Имя файла набора</label>
+          <input type="text" id="p-data-name" spellcheck="false" autocomplete="off">
+          <p class="hint">Например, szn_dataset.csv. Пустое поле — имя по умолчанию.</p>
+        </div>
+        <div class="field">
+          <label for="p-structure-name">Имя файла структуры</label>
+          <input type="text" id="p-structure-name" spellcheck="false" autocomplete="off">
+          <p class="hint">Например, szn_structure.csv. Для XML структура имеет расширение .xsd.</p>
+        </div>
+      </fieldset>
+
+      <fieldset data-scenario="parser">
+        <legend>Адреса публикации</legend>
+        <div class="field">
+          <label for="p-base-url">Публичный базовый URL</label>
+          <input type="text" id="p-base-url" spellcheck="false" autocomplete="off" placeholder="https://example.ru/opendata/7712345678-showrooms/">
+          <p class="hint">Каталог набора на сайте поставщика. Из него формируются отсутствующие текущие ссылки на данные и структуру.</p>
+        </div>
+        <div class="field">
+          <label for="p-passport-url">Адрес паспорта</label>
+          <input type="text" id="p-passport-url" spellcheck="false" autocomplete="off" placeholder="по умолчанию: базовый URL + meta.csv">
+          <p class="hint">Используется в записи реестра наборов, которая выводится в отчёте.</p>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Версия методических рекомендаций</legend>
+        <div class="field">
+          <label for="p-standard-url">URL версии методических рекомендаций</label>
+          <input type="text" id="p-standard-url" spellcheck="false" autocomplete="off" placeholder="согласованный адрес методических рекомендаций 4.0">
+          <p class="hint" id="p-standard-hint"></p>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Версии и исторические ссылки</legend>
+        <div class="field-pair">
+          <div class="field">
+            <label for="p-data-label">Метка версии данных (D)</label>
+            <input type="text" id="p-data-label" spellcheck="false" autocomplete="off" placeholder="по дате последнего изменения">
+          </div>
+          <div class="field">
+            <label for="p-structure-label">Метка версии структуры (S)</label>
+            <input type="text" id="p-structure-label" spellcheck="false" autocomplete="off" placeholder="по умолчанию">
+          </div>
+        </div>
+        <p class="hint">Вид метки: ГГГГММДДTЧЧмм, например 20240315T0000. Пустая метка D берётся из даты последнего изменения. Пустая метка S — последняя опубликованная структура, а для первой структуры — дата первой публикации. Для новой структуры задайте S явно.</p>
+        <div class="field">
+          <label for="p-history">Соответствия исторических ссылок</label>
+          <textarea id="p-history" rows="3" spellcheck="false" placeholder="https://example.ru/files/old.csv = data-20230110T0000-structure-20230110T0000"></textarea>
+          <p class="hint">По одной записи в строке: «URL = версионный ключ». Нужны только для прежних ссылок из паспорта, у которых имя файла не версионное.</p>
+        </div>
+        <div class="field">
+          <label for="p-prev-structure">Файл прежней структуры для сверки</label>
+          <div class="path-row">
+            <input type="text" id="p-prev-structure" spellcheck="false" autocomplete="off" placeholder="необязательно">
+            <button type="button" class="btn" id="p-prev-structure-btn">Выбрать файл…</button>
+          </div>
+          <p class="hint">Если версия структуры используется повторно, новая структура сверяется с этим файлом побайтно.</p>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Дополнительно</legend>
+        <div class="field">
+          <label for="p-text-columns">Столбцы набора, читаемые только как текст</label>
+          <input type="text" id="p-text-columns" spellcheck="false" autocomplete="off">
+          <p class="hint">Через запятую: буква столбца (G) или часть заголовка (КЛАДР). Число в таком столбце считается ошибкой: возможна потеря ведущих нулей.</p>
+        </div>
+      </fieldset>
+    </div>
+    <footer class="dlg-foot">
+      <button type="button" class="btn" id="params-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary" id="params-apply">Применить</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- Подробнее -->
+<dialog id="dlg-details" class="wide" aria-labelledby="dlg-details-title">
+  <header class="dlg-head">
+    <h2 id="dlg-details-title">Подробности проверки</h2>
+    <div class="tabs" role="tablist" aria-label="Разделы">
+      <button type="button" role="tab" id="tab-passport" aria-controls="panel-passport" aria-selected="true">Паспорт</button>
+      <button type="button" role="tab" id="tab-data" aria-controls="panel-data" aria-selected="false" tabindex="-1">Данные</button>
+      <button type="button" role="tab" id="tab-structure" aria-controls="panel-structure" aria-selected="false" tabindex="-1">Структура</button>
+      <button type="button" role="tab" id="tab-check" aria-controls="panel-check" aria-selected="false" tabindex="-1">Проверка</button>
+    </div>
+  </header>
+  <div class="dlg-body">
+    <div role="tabpanel" id="panel-passport" aria-labelledby="tab-passport" tabindex="0"></div>
+    <div role="tabpanel" id="panel-data" aria-labelledby="tab-data" tabindex="0" hidden></div>
+    <div role="tabpanel" id="panel-structure" aria-labelledby="tab-structure" tabindex="0" hidden></div>
+    <div role="tabpanel" id="panel-check" aria-labelledby="tab-check" tabindex="0" hidden></div>
+  </div>
+  <footer class="dlg-foot">
+    <button type="button" class="btn btn-primary" id="details-close">Закрыть</button>
+  </footer>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" popover="manual"></div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,725 @@
+'use strict';
+/* Главное окно: выбор источников, параметры, проверка, выгрузка и предпросмотр. */
+
+(function () {
+  const api = window.odc;
+  const $ = (id) => document.getElementById(id);
+
+  const STRUCTURE_EXT = { csv: 'csv', xml: 'xsd', json: 'json' };
+  const SCENARIO_TITLE = { manual: 'Ручная загрузка', parser: 'Импорт через HTML-парсер' };
+  const LEVEL_TEXT = { error: 'Ошибка', warning: 'Предупреждение' };
+  const MAIN_DIAG_LIMIT = 30;
+
+  const emptyBook = () => ({ path: '', fileName: '', kind: '', loading: false, ok: false, error: null, sheets: [], suitable: [], sheet: '' });
+
+  const state = {
+    passport: emptyBook(),
+    dataset: emptyBook(),
+    format: 'csv',
+    outDir: '',
+    params: {
+      scenario: 'manual',
+      dataFileName: '',
+      structureFileName: '',
+      baseUrl: '',
+      passportUrl: '',
+      standardUrl: '',
+      dataLabel: '',
+      structureLabel: '',
+      historyKeys: '',
+      previousStructurePath: '',
+      textColumns: 'КЛАДР',
+    },
+    // idle | checking | ready | errors | exporting | exported
+    phase: 'idle',
+    committing: false,
+    stage: '',
+    result: null,
+    reportText: '',
+    exported: null, // { dir, files }
+    message: null, // { level, text } — сообщение поверх состояния (отмена, ошибка записи)
+  };
+
+  const busy = () => state.phase === 'checking' || state.phase === 'exporting';
+
+  // ── Вспомогательные функции построения разметки ──────────────────────────
+
+  function el(tag, props, children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'class') node.className = v;
+        else if (k === 'text') node.textContent = v;
+        else if (k === 'on') for (const [evt, fn] of Object.entries(v)) node.addEventListener(evt, fn);
+        else node.setAttribute(k, v === true ? '' : v);
+      }
+    }
+    for (const child of [].concat(children || [])) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  function replace(node, children) {
+    node.replaceChildren(...[].concat(children || []).filter((c) => c !== null && c !== undefined && c !== false).map((c) => (c instanceof Node ? c : document.createTextNode(String(c)))));
+  }
+
+  let toastTimer = null;
+  /** Краткое сообщение в верхней части окна; показывается и поверх открытого диалога. */
+  function toast(text) {
+    const t = $('toast');
+    const hide = () => {
+      if (t.matches(':popover-open')) t.hidePopover();
+    };
+    clearTimeout(toastTimer);
+    hide();
+    t.textContent = text;
+    t.showPopover();
+    toastTimer = setTimeout(hide, 4000);
+  }
+
+  // ── Задание ──────────────────────────────────────────────────────────────
+
+  function buildJob() {
+    const p = state.params;
+    return {
+      format: state.format,
+      scenario: p.scenario,
+      passport: { path: state.passport.path, sheet: state.passport.sheet },
+      dataset: { path: state.dataset.path, sheet: state.dataset.sheet },
+      textColumns: p.textColumns,
+      manual: { dataFileName: p.dataFileName, structureFileName: p.structureFileName },
+      baseUrl: p.scenario === 'parser' ? p.baseUrl : '',
+      passportUrl: p.scenario === 'parser' ? p.passportUrl : '',
+      standardUrl: p.standardUrl,
+      dataLabel: p.dataLabel,
+      structureLabel: p.structureLabel,
+      historyKeys: p.historyKeys,
+      previousStructurePath: p.previousStructurePath,
+    };
+  }
+
+  const bookReady = (b) => b.ok && b.sheet !== '';
+  const canCheck = () => !busy() && bookReady(state.passport) && bookReady(state.dataset);
+  const canExport = () => state.phase === 'ready' && state.outDir.trim() !== '';
+
+  /** Смена источника, листа или параметров обработки сбрасывает состояние проверки. */
+  function invalidate() {
+    if (busy()) return;
+    state.phase = 'idle';
+    state.result = null;
+    state.reportText = '';
+    state.exported = null;
+    state.message = null;
+    render();
+  }
+
+  // ── Выбор книг ───────────────────────────────────────────────────────────
+
+  async function chooseBook(kind) {
+    if (busy()) return;
+    const title = kind === 'passport' ? 'Книга с паспортом набора' : 'Книга с таблицей записей';
+    const filePath = await api.chooseBook(title);
+    if (!filePath) return;
+    const book = emptyBook();
+    book.path = filePath;
+    book.fileName = filePath.split(/[\\/]/).pop();
+    book.loading = true;
+    state[kind] = book;
+    invalidate();
+    const info = await api.inspectBook(filePath);
+    if (state[kind] !== book) return; // за время чтения выбрана другая книга
+    book.loading = false;
+    if (info.ok) {
+      book.ok = true;
+      book.kind = info.kind;
+      book.sheets = info.sheets;
+      book.suitable = info.suitable;
+      book.sheet = info.suitable.length === 1 ? info.suitable[0] : '';
+      if (info.suitable.length === 0) {
+        book.ok = false;
+        book.error = 'В книге нет видимых листов с данными.';
+      }
+    } else {
+      book.error = info.error.message;
+    }
+    invalidate();
+  }
+
+  function renderBook(kind) {
+    const book = state[kind];
+    const info = $(kind + '-info');
+    const row = $(kind + '-sheet-row');
+    const select = $(kind + '-sheet');
+    if (!book.path) {
+      replace(info, el('span', { class: 'muted', text: kind === 'passport' ? 'Книга с паспортом набора не выбрана' : 'Книга с таблицей записей не выбрана' }));
+      row.hidden = true;
+      return;
+    }
+    const parts = [el('span', { class: 'file-name', text: book.fileName, title: book.path })];
+    if (book.loading) parts.push(el('span', { class: 'file-meta', text: ' — чтение книги…' }));
+    else if (book.error) parts.push(el('div', { class: 'file-error', text: 'Ошибка: ' + book.error }));
+    else if (book.sheet && book.suitable.length === 1) parts.push(el('span', { class: 'file-meta', text: ` — лист «${book.sheet}»` }));
+    else if (book.sheet) parts.push(el('span', { class: 'file-meta', text: ` — лист «${book.sheet}»` }));
+    else parts.push(el('span', { class: 'file-meta', text: ' — выберите лист' }));
+    replace(info, parts);
+    info.title = book.path;
+
+    const needSelect = book.ok && book.suitable.length > 1;
+    row.hidden = !needSelect;
+    if (needSelect) {
+      const options = [el('option', { value: '', text: '— выберите лист —' })].concat(book.suitable.map((name) => el('option', { value: name, text: name })));
+      replace(select, options);
+      select.value = book.sheet;
+    }
+    select.disabled = busy();
+  }
+
+  // ── Отрисовка ────────────────────────────────────────────────────────────
+
+  function fileNamesPreview() {
+    const p = state.params;
+    const fmt = state.format;
+    const r = state.result;
+    if (r && r.files && r.files.data && r.files.structure) return { data: r.files.data, structure: r.files.structure, passport: r.files.passport, report: r.files.report };
+    if (p.scenario === 'parser') {
+      return { data: `data-<D>-structure-<S>.${fmt}`, structure: `structure-<S>.${STRUCTURE_EXT[fmt]}`, passport: 'meta.csv', report: 'validation-report.txt' };
+    }
+    return {
+      data: p.dataFileName || `dataset.${fmt}`,
+      structure: p.structureFileName || `structure.${STRUCTURE_EXT[fmt]}`,
+      passport: 'meta.csv',
+      report: 'validation-report.txt',
+    };
+  }
+
+  function render() {
+    const isBusy = busy();
+    renderBook('passport');
+    renderBook('dataset');
+
+    // Формат
+    $('format').value = state.format;
+    const names = fileNamesPreview();
+    $('format-hint').textContent = `Файл набора: ${names.data} · файл структуры: ${names.structure} · паспорт: ${names.passport}`;
+
+    // Папка результата
+    if ($('out-dir').value !== state.outDir) $('out-dir').value = state.outDir;
+    const r = state.result;
+    const kitName = r && r.registry && r.registry.identifier ? r.kitDirName : null;
+    $('out-hint').textContent = kitName
+      ? `Будет создан каталог «${kitName}» с файлами: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`
+      : `Каталог комплекта получит имя идентификатора набора из паспорта (станет известно после проверки). Файлы: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`;
+
+    // Параметры
+    const p = state.params;
+    const summary = [`Сценарий: ${SCENARIO_TITLE[p.scenario]}`];
+    if (p.scenario === 'parser') summary.push(p.baseUrl ? `базовый URL: ${p.baseUrl}` : 'базовый URL не задан');
+    if (p.textColumns) summary.push(`текстовые столбцы: ${p.textColumns}`);
+    $('params-summary').textContent = summary.join(' · ');
+
+    for (const id of ['btn-passport', 'btn-dataset', 'format', 'btn-out', 'out-dir', 'btn-params']) $(id).disabled = isBusy;
+
+    // Действия
+    $('btn-check').disabled = !canCheck();
+    $('btn-export').disabled = !canExport();
+    $('btn-cancel').hidden = !isBusy || state.committing;
+    $('progress').hidden = !isBusy;
+    $('progress-text').textContent = state.stage || (state.phase === 'checking' ? 'Проверка…' : 'Выгрузка…');
+    $('actions-hint').hidden = isBusy;
+    $('actions-hint').textContent = actionsHint();
+
+    renderResult();
+  }
+
+  function actionsHint() {
+    if (!state.passport.path || !state.dataset.path) return 'Выберите книгу паспорта и книгу набора данных.';
+    if (state.passport.loading || state.dataset.loading) return 'Чтение книги…';
+    if (state.passport.error || state.dataset.error) return 'Выберите другую книгу или исправьте исходный файл.';
+    if (!bookReady(state.passport) || !bookReady(state.dataset)) return 'Выберите лист книги.';
+    if (state.phase === 'idle') return 'Нажмите «Проверить»: формирование комплекта доступно после успешной проверки.';
+    if (state.phase === 'errors') return 'Исправьте ошибки в исходной книге или параметрах и повторите проверку.';
+    if (state.phase === 'ready' && !state.outDir.trim()) return 'Чтобы сформировать комплект, выберите папку результата.';
+    if (state.phase === 'ready') return 'Проверка пройдена. Можно сформировать комплект.';
+    if (state.phase === 'exported') return 'Комплект сформирован. Можно выбрать другую пару книг.';
+    return '';
+  }
+
+  function setStatus(level, nodes) {
+    const s = $('result-status');
+    s.className = 'status status-' + level;
+    replace(s, nodes);
+  }
+
+  function renderResult() {
+    const r = state.result;
+    const counts = $('result-counts');
+    const files = $('result-files');
+    const diagBox = $('result-diagnostics');
+    $('btn-details').disabled = !r || busy();
+    $('btn-save-report').disabled = !state.reportText || busy();
+    $('btn-open-folder').hidden = !(state.phase === 'exported' && state.exported);
+
+    if (state.phase === 'checking') setStatus('idle', 'Выполняется проверка…');
+    else if (state.phase === 'exporting') setStatus('idle', 'Выполняется формирование комплекта…');
+    else if (state.message) setStatus(state.message.level, [el('b', { text: levelWord(state.message.level) }), state.message.text]);
+    else if (!r) setStatus('idle', 'Проверка не выполнялась.');
+    else if (state.phase === 'exported') {
+      setStatus('ok', [el('b', { text: 'Комплект сформирован. ' }), `Каталог: ${state.exported.dir}`]);
+    } else if (r.ok) {
+      setStatus(r.counts.warnings ? 'warning' : 'ok', [
+        el('b', { text: 'Ошибок нет. ' }),
+        r.counts.warnings ? `Есть предупреждения (${r.counts.warnings}) — они не препятствуют выгрузке. Комплект готов к формированию.` : 'Комплект готов к формированию.',
+      ]);
+    } else {
+      setStatus('error', [el('b', { text: `Ошибка: найдено ошибок — ${r.counts.errors}. ` }), 'Комплект не формируется, пока ошибки не исправлены.']);
+    }
+
+    counts.hidden = !r;
+    if (r) {
+      const show = (id, v) => {
+        $(id).textContent = v === null || v === undefined ? '—' : String(v);
+      };
+      show('c-records', r.counts.records);
+      show('c-fields', r.counts.fields);
+      show('c-errors', r.counts.errors);
+      show('c-warnings', r.counts.warnings);
+      $('c-errors').className = r.counts.errors ? 'has-errors' : '';
+      $('c-warnings').className = r.counts.warnings ? 'has-warnings' : '';
+    }
+
+    if (r && (r.ok || state.phase === 'exported')) {
+      const list = state.exported
+        ? state.exported.files.map((f) => `${f.name} — ${f.size} байт`)
+        : [r.files.passport, r.files.data, r.files.structure, r.files.report];
+      const title = state.exported ? `Файлы комплекта (${state.exported.dir}):` : `Состав комплекта, формат ${r.format.toUpperCase()} (каталог «${r.kitDirName}»):`;
+      replace(files, [el('div', { text: title }), el('ul', null, list.map((name) => el('li', { text: name })))]);
+      files.hidden = false;
+    } else {
+      files.hidden = true;
+    }
+
+    if (r && r.diagnostics.length) {
+      const shown = r.diagnostics.slice(0, MAIN_DIAG_LIMIT);
+      const nodes = [diagnosticsList(shown)];
+      if (r.diagnostics.length > shown.length) {
+        nodes.push(el('p', { class: 'hint diag-more', text: `Показано ${shown.length} из ${r.diagnostics.length} замечаний. Полный список — «Подробнее», вкладка «Проверка».` }));
+      }
+      replace(diagBox, nodes);
+    } else {
+      replace(diagBox, []);
+    }
+  }
+
+  function levelWord(level) {
+    return level === 'error' ? 'Ошибка: ' : level === 'warning' ? 'Предупреждение: ' : '';
+  }
+
+  function diagnosticsList(items) {
+    return el(
+      'ul',
+      { class: 'diag-list', 'aria-label': 'Диагностика' },
+      items.map((d) => {
+        const where = [d.book, d.sheet ? `лист «${d.sheet}»` : ''].filter(Boolean).join(', ');
+        const head = [el('span', { class: 'diag-level', text: LEVEL_TEXT[d.level] }), el('span', { class: 'diag-code', text: d.code })];
+        if (where) head.push(el('span', { class: 'diag-where', text: where }));
+        if (d.cell) {
+          head.push(el('span', { class: 'diag-cell', text: d.cell }));
+          head.push(
+            el('button', {
+              type: 'button',
+              class: 'btn btn-small',
+              text: 'Копировать адрес',
+              'aria-label': `Копировать адрес ${d.cell}`,
+              on: {
+                click: async () => {
+                  await api.copyText(d.cell);
+                  toast(`Адрес ${d.cell} скопирован`);
+                },
+              },
+            })
+          );
+        }
+        if (d.rule) head.push(el('span', { class: 'diag-where', text: d.rule }));
+        return el('li', { class: 'diag diag-' + d.level }, [
+          el('div', { class: 'diag-head' }, head),
+          el('div', { class: 'diag-text' }, [el('b', { text: 'Причина: ' }), d.message]),
+          el('div', { class: 'diag-fix' }, [el('b', { text: 'Как исправить: ' }), d.fix]),
+        ]);
+      })
+    );
+  }
+
+  // ── Проверка и выгрузка ──────────────────────────────────────────────────
+
+  async function doCheck() {
+    if (!canCheck()) return;
+    state.phase = 'checking';
+    state.stage = 'Подготовка…';
+    state.message = null;
+    state.result = null;
+    state.reportText = '';
+    state.exported = null;
+    render();
+    const res = await api.check(buildJob());
+    state.stage = '';
+    if (res.status === 'done') {
+      state.result = res.payload.result;
+      state.reportText = res.payload.reportText;
+      state.phase = state.result.ok ? 'ready' : 'errors';
+    } else if (res.status === 'cancelled') {
+      state.phase = 'idle';
+      state.message = { level: 'idle', text: 'Проверка отменена.' };
+    } else if (res.status === 'busy') {
+      state.phase = 'idle';
+    } else {
+      state.phase = 'idle';
+      state.message = { level: 'error', text: `проверка не выполнена (${res.message || 'внутренняя ошибка'}).` };
+    }
+    render();
+    $('content').scrollTo({ top: $('content').scrollHeight });
+  }
+
+  async function doExport(replaceKit) {
+    if (state.phase !== 'ready' || !state.outDir.trim()) return;
+    const checked = {
+      passportSha256: state.result.sources.passport.sha256,
+      datasetSha256: state.result.sources.dataset.sha256,
+    };
+    state.phase = 'exporting';
+    state.committing = false;
+    state.stage = 'Подготовка…';
+    state.message = null;
+    render();
+    const res = await api.exportKit({ job: buildJob(), outDir: state.outDir.trim(), replace: !!replaceKit, checked });
+    state.stage = '';
+    state.committing = false;
+    if (res.status === 'cancelled') {
+      state.phase = 'ready';
+      state.message = { level: 'idle', text: 'Выгрузка отменена. Временные файлы удалены, комплект не создан.' };
+      render();
+      return;
+    }
+    if (res.status !== 'done') {
+      state.phase = 'ready';
+      state.message = { level: 'error', text: `комплект не сформирован (${res.message || 'внутренняя ошибка'}).` };
+      render();
+      return;
+    }
+    const out = res.payload;
+    if (out.result) {
+      state.result = out.result;
+      state.reportText = out.reportText || state.reportText;
+    }
+    if (out.status === 'written') {
+      state.phase = 'exported';
+      state.exported = { dir: out.dir, files: out.files };
+    } else if (out.status === 'invalid') {
+      state.phase = 'errors';
+    } else if (out.status === 'source-changed') {
+      state.phase = 'idle';
+      state.result = null;
+      state.reportText = '';
+      state.message = { level: 'warning', text: out.message };
+    } else if (out.status === 'write-error') {
+      state.phase = 'ready';
+      state.message = { level: 'error', text: `${out.writeError.message} (код ${out.writeError.code}). Комплект не создан, временные файлы удалены.` };
+    } else if (out.status === 'conflict') {
+      state.phase = 'ready';
+      render();
+      const choice = await api.confirmReplace({ dir: out.conflict.dir, reason: out.conflict.reason, replaceable: out.conflict.replaceable });
+      if (choice === 'replace') return doExport(true);
+      if (choice === 'folder') {
+        const dir = await api.chooseFolder(state.outDir);
+        if (dir) {
+          state.outDir = dir;
+          render();
+          return doExport(false);
+        }
+      }
+      state.message = { level: 'warning', text: 'Комплект не записан: в папке результата уже есть каталог с таким именем.' };
+    }
+    render();
+  }
+
+  async function doCancel() {
+    const ok = await api.cancel();
+    if (!ok) toast('Запись готового комплекта уже началась и будет завершена');
+  }
+
+  // ── Параметры ────────────────────────────────────────────────────────────
+
+  const PARAM_FIELDS = {
+    'p-data-name': 'dataFileName',
+    'p-structure-name': 'structureFileName',
+    'p-base-url': 'baseUrl',
+    'p-passport-url': 'passportUrl',
+    'p-standard-url': 'standardUrl',
+    'p-data-label': 'dataLabel',
+    'p-structure-label': 'structureLabel',
+    'p-history': 'historyKeys',
+    'p-prev-structure': 'previousStructurePath',
+    'p-text-columns': 'textColumns',
+  };
+
+  function selectedScenario() {
+    const checked = document.querySelector('input[name="scenario"]:checked');
+    return checked ? checked.value : 'manual';
+  }
+
+  function syncParamsVisibility() {
+    const scenario = selectedScenario();
+    for (const fs of document.querySelectorAll('#dlg-params fieldset[data-scenario]')) fs.hidden = fs.dataset.scenario !== scenario;
+    $('p-standard-hint').textContent =
+      scenario === 'parser'
+        ? 'Обязателен для импорта через HTML-парсер: подставляется в standardversion вместо значения 4.0 из книги.'
+        : 'Необязателен: без URL в standardversion записывается значение 4.0.';
+    $('p-data-name').placeholder = `dataset.${state.format}`;
+    $('p-structure-name').placeholder = `structure.${STRUCTURE_EXT[state.format]}`;
+  }
+
+  function openParams() {
+    if (busy()) return;
+    for (const radio of document.querySelectorAll('input[name="scenario"]')) radio.checked = radio.value === state.params.scenario;
+    for (const [id, key] of Object.entries(PARAM_FIELDS)) $(id).value = state.params[key];
+    syncParamsVisibility();
+    $('dlg-params').showModal();
+  }
+
+  function applyParams(event) {
+    event.preventDefault();
+    const next = Object.assign({}, state.params, { scenario: selectedScenario() });
+    for (const [id, key] of Object.entries(PARAM_FIELDS)) next[key] = key === 'historyKeys' ? $(id).value.replace(/\r\n?/g, '\n') : $(id).value.trim();
+    const changed = JSON.stringify(next) !== JSON.stringify(state.params);
+    state.params = next;
+    $('dlg-params').close();
+    if (changed) {
+      api.saveSettings({ scenario: next.scenario, textColumns: next.textColumns, standardUrl: next.standardUrl });
+      invalidate();
+    }
+    $('btn-params').focus();
+  }
+
+  // ── Подробнее ────────────────────────────────────────────────────────────
+
+  const TABS = ['passport', 'data', 'structure', 'check'];
+
+  function selectTab(name, focus) {
+    for (const t of TABS) {
+      const tab = $('tab-' + t);
+      const selected = t === name;
+      tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+      tab.tabIndex = selected ? 0 : -1;
+      $('panel-' + t).hidden = !selected;
+      if (selected && focus) tab.focus();
+    }
+  }
+
+  function table(headers, rows) {
+    return el('div', { class: 'table-wrap' }, [
+      el('table', null, [
+        el('thead', null, el('tr', null, headers.map((h) => el('th', { class: h.num ? 'num' : '', scope: 'col', text: h.text })))),
+        el('tbody', null, rows.map((row) => el('tr', null, row.map((cell, i) => {
+          const h = headers[i];
+          if (cell === '' && h.pre) return el('td', { class: 'empty', text: 'пусто' });
+          return el('td', { class: h.num ? 'num' : h.pre ? 'pre' : h.mono ? 'mono' : '', text: cell });
+        })))),
+      ]),
+    ]);
+  }
+
+  function openDetails() {
+    const r = state.result;
+    if (!r) return;
+    const pv = r.preview;
+
+    // Паспорт
+    const passportNodes = [];
+    if (pv.passport.length) {
+      passportNodes.push(el('p', { class: 'panel-title', text: `Поля паспорта — ${r.sources.passport.fileName}, лист «${r.sources.passport.sheet}»` }));
+      passportNodes.push(
+        table(
+          [{ text: '№', num: true }, { text: 'Поле паспорта' }, { text: 'Ячейка', mono: true }, { text: 'Значение в книге', pre: true }, { text: 'Назначение в meta.csv' }],
+          pv.passport.map((f) => [String(f.n), f.header, f.found ? f.cell : 'нет столбца', f.value, f.target])
+        )
+      );
+      if (pv.meta.length) {
+        passportNodes.push(el('p', { class: 'panel-title', text: `Паспорт ${r.files.passport} (предпросмотр)` }));
+        passportNodes.push(table([{ text: 'property', mono: true }, { text: 'value', pre: true }], pv.meta.slice(1)));
+      }
+    } else {
+      passportNodes.push(el('p', { class: 'note note-warning', text: 'Паспорт не прочитан: см. вкладку «Проверка».' }));
+    }
+    replace($('panel-passport'), passportNodes);
+
+    // Данные
+    const dataNodes = [];
+    if (pv.headers.length) {
+      const shown = pv.rows.length;
+      dataNodes.push(
+        el('p', {
+          class: 'note',
+          text: pv.totalRows > shown
+            ? `Предпросмотр ограничен: показаны первые ${shown} записей из ${pv.totalRows}. В файл набора попадут все записи.`
+            : `Показаны все записи набора: ${pv.totalRows}. Предпросмотр ограничен ${pv.previewLimit} записями.`,
+        })
+      );
+      dataNodes.push(
+        table(
+          [{ text: '№', num: true }].concat(pv.headers.map((h) => ({ text: h, pre: true }))),
+          pv.rows.map((row, i) => [String(i + 1)].concat(row))
+        )
+      );
+    } else {
+      dataNodes.push(el('p', { class: 'note note-warning', text: 'Набор данных не прочитан: см. вкладку «Проверка».' }));
+    }
+    replace($('panel-data'), dataNodes);
+
+    // Структура
+    const structNodes = [];
+    if (pv.structure.length) {
+      structNodes.push(el('p', { class: 'note', text: `Файл структуры: ${r.files.structure || 'имя не определено'}. Полей: ${pv.structure.length}. Идентификаторы f001… используются в форматах XML и JSON.` }));
+      structNodes.push(
+        table(
+          [{ text: '№', num: true }, { text: 'Идентификатор', mono: true }, { text: 'Заголовок (russian description)', pre: true }, { text: 'English description', pre: true }, { text: 'Формат', mono: true }],
+          pv.structure.map((s) => [String(s.n), s.id, s.ru, s.en, s.format])
+        )
+      );
+    } else {
+      structNodes.push(el('p', { class: 'note note-warning', text: 'Структура не определена: набор данных не прочитан.' }));
+    }
+    replace($('panel-structure'), structNodes);
+
+    // Проверка
+    const c = r.counts;
+    const checkNodes = [
+      el('p', {
+        class: 'note' + (r.ok ? '' : ' note-warning'),
+        text: `${r.ok ? 'Ошибок нет.' : 'Ошибка: комплект не может быть сформирован.'} Сценарий: ${r.scenarioTitle}; формат: ${r.format.toUpperCase()}; записей: ${c.records === null ? '—' : c.records}; полей: ${c.fields === null ? '—' : c.fields}; ошибок: ${c.errors}; предупреждений: ${c.warnings}.`,
+      }),
+    ];
+    if (r.labels && (r.labels.D || r.labels.S)) {
+      checkNodes.push(el('p', { class: 'hint', text: `Метки версий: D = ${r.labels.D || 'не определена'}, S = ${r.labels.S || 'не определена'}.` }));
+    }
+    for (const note of r.notes || []) checkNodes.push(el('p', { class: 'hint', text: note }));
+    if (r.registry && r.registry.identifier) {
+      checkNodes.push(el('p', { class: 'panel-title', text: 'Запись для реестра наборов поставщика' }));
+      checkNodes.push(
+        table(
+          [{ text: 'property (идентификатор)', mono: true }, { text: 'title (название)' }, { text: 'value (URL паспорта)', pre: true }, { text: 'format', mono: true }],
+          [[r.registry.identifier, r.registry.title, r.registry.url || 'не определён', r.registry.format]]
+        )
+      );
+    }
+    checkNodes.push(el('p', { class: 'panel-title', text: `Диагностика (${r.diagnostics.length})` }));
+    checkNodes.push(r.diagnostics.length ? diagnosticsList(r.diagnostics) : el('p', { class: 'hint', text: 'Замечаний нет.' }));
+    replace($('panel-check'), checkNodes);
+
+    selectTab(r.ok ? 'passport' : 'check');
+    $('dlg-details').showModal();
+  }
+
+  // ── Привязка событий ─────────────────────────────────────────────────────
+
+  function bind() {
+    $('btn-passport').addEventListener('click', () => chooseBook('passport'));
+    $('btn-dataset').addEventListener('click', () => chooseBook('dataset'));
+    for (const kind of ['passport', 'dataset']) {
+      $(kind + '-sheet').addEventListener('change', (e) => {
+        state[kind].sheet = e.target.value;
+        invalidate();
+      });
+    }
+    $('format').addEventListener('change', (e) => {
+      state.format = e.target.value;
+      api.saveSettings({ format: state.format });
+      invalidate();
+    });
+    $('out-dir').addEventListener('input', (e) => {
+      state.outDir = e.target.value;
+      if (state.phase === 'exported') state.phase = 'ready', (state.exported = null);
+      state.message = null;
+      render();
+    });
+    $('btn-out').addEventListener('click', async () => {
+      const dir = await api.chooseFolder(state.outDir);
+      if (!dir) return;
+      state.outDir = dir;
+      if (state.phase === 'exported') {
+        state.phase = 'ready';
+        state.exported = null;
+      }
+      state.message = null;
+      render();
+    });
+    $('btn-params').addEventListener('click', openParams);
+    $('params-form').addEventListener('submit', applyParams);
+    $('params-cancel').addEventListener('click', () => $('dlg-params').close());
+    for (const radio of document.querySelectorAll('input[name="scenario"]')) radio.addEventListener('change', syncParamsVisibility);
+    $('p-prev-structure-btn').addEventListener('click', async () => {
+      const file = await api.chooseStructureFile();
+      if (file) $('p-prev-structure').value = file;
+    });
+
+    $('btn-check').addEventListener('click', doCheck);
+    $('btn-export').addEventListener('click', () => doExport(false));
+    $('btn-cancel').addEventListener('click', doCancel);
+
+    $('btn-details').addEventListener('click', openDetails);
+    $('details-close').addEventListener('click', () => $('dlg-details').close());
+    for (const t of TABS) $('tab-' + t).addEventListener('click', () => selectTab(t));
+    document.querySelector('.tabs').addEventListener('keydown', (e) => {
+      const current = TABS.findIndex((t) => $('tab-' + t).getAttribute('aria-selected') === 'true');
+      let next = -1;
+      if (e.key === 'ArrowRight') next = (current + 1) % TABS.length;
+      else if (e.key === 'ArrowLeft') next = (current + TABS.length - 1) % TABS.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = TABS.length - 1;
+      if (next >= 0) {
+        e.preventDefault();
+        selectTab(TABS[next], true);
+      }
+    });
+
+    $('btn-save-report').addEventListener('click', async () => {
+      if (!state.reportText) return;
+      const res = await api.saveReport(state.reportText);
+      if (res.saved) toast(`Отчёт сохранён: ${res.path}`);
+      else if (res.error) toast('Ошибка: ' + res.error);
+    });
+    $('btn-open-folder').addEventListener('click', async () => {
+      if (!state.exported) return;
+      const res = await api.openFolder(state.exported.dir);
+      if (!res.ok) toast('Ошибка: не удалось открыть папку');
+    });
+
+    api.onStage((p) => {
+      state.stage = p.text;
+      $('progress-text').textContent = p.text;
+    });
+    api.onCommit(() => {
+      state.committing = true;
+      $('btn-cancel').hidden = true;
+    });
+  }
+
+  async function init() {
+    bind();
+    try {
+      const saved = await api.getSettings();
+      state.format = saved.format;
+      state.params.scenario = saved.scenario;
+      state.params.textColumns = saved.textColumns;
+      state.params.standardUrl = saved.standardUrl;
+      const info = await api.appInfo();
+      document.title = `${info.title} ${info.version}`;
+    } catch (e) {
+      /* настройки недоступны — используются значения по умолчанию */
+    }
+    render();
+  }
+
+  init();
+})();
