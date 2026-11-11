@@ -36,6 +36,9 @@ const FIELD_BY_NORM = new Map(PASSPORT_FIELDS.map((f) => [normalizeHeader(f.head
 /** Поля, которые в ручном режиме допускается оставить пустыми до размещения (H, P, Q). */
 const OPTIONAL_LINK_FIELDS = new Set(['dataUrl', 'dataVersions', 'structureVersions']);
 
+/** Поля со списком версий: значение строки 2 — текущая версия, ячейки ниже — прошлые версии. */
+const VERSION_LIST_FIELDS = ['dataVersions', 'structureVersions'];
+
 const SUPPORTED_STANDARD = '4.0';
 
 const RE_IDENTIFIER = /^(?:\d{10}-|\d{12}-)?[a-z][a-z0-9]*$/;
@@ -79,11 +82,25 @@ function readPassportSheet(model, ctx) {
       diag.add('E204', where(cellAddr(1, c)), `значение «${preview(cell.text)}» не относится ни к одному полю паспорта`);
     }
   }
-  for (const r of model.rowIndexes()) {
-    if (r < 2) continue;
-    const cells = model.rowCells(r);
-    if (cells.length > 0) {
-      diag.add('E205', where(cellAddr(r, cells[0][0])), `строка ${r + 1} содержит значение «${preview(cells[0][1].text)}»`);
+  // Строки 3 и ниже допускаются только в столбцах версий (P и Q): по одной ссылке на прошлую
+  // версию в ячейке, чтение идёт сверху до первой пустой ячейки столбца.
+  const versionCols = new Map(); // номер столбца → идентификатор поля
+  for (const id of VERSION_LIST_FIELDS) {
+    if (colOfField.has(id)) versionCols.set(colOfField.get(id), id);
+  }
+  const below = { dataVersions: [], structureVersions: [] };
+  const lowerRows = Array.from(model.rowIndexes()).filter((r) => r >= 2).sort((a, b) => a - b);
+  for (const r of lowerRows) {
+    let reported = false;
+    for (const [c, cell] of model.rowCells(r)) {
+      if (versionCols.has(c)) {
+        if (cell.text.trim() !== '' || (cell.links || []).length > 0) below[versionCols.get(c)].push({ r, c, cell });
+        continue;
+      }
+      if (!reported) {
+        diag.add('E205', where(cellAddr(r, c)), `строка ${r + 1} содержит значение «${preview(cell.text)}»`);
+        reported = true;
+      }
     }
   }
 
@@ -93,6 +110,21 @@ function readPassportSheet(model, ctx) {
     const c = colOfField.get(field.id);
     const cell = model.get(1, c);
     fields[field.id] = { field, addr: cellAddr(1, c), cell, text: cell ? cell.text.trim() : '' };
+  }
+  for (const id of VERSION_LIST_FIELDS) {
+    if (!fields[id]) continue;
+    const history = [];
+    let expected = 2;
+    for (const item of below[id]) {
+      const addr = cellAddr(item.r, item.c);
+      if (item.r === expected) {
+        history.push({ field: fields[id].field, addr, cell: item.cell, text: item.cell.text.trim() });
+        expected++;
+      } else {
+        diag.add('W224', where(addr), `«${preview(item.cell.text)}»: выше, в ячейке ${cellAddr(expected, item.c)}, значение отсутствует`);
+      }
+    }
+    fields[id].history = history;
   }
   return { fields, headerFound: colOfField.size > 0 };
 }

@@ -129,12 +129,12 @@
         <div class="field">
           <label for="p-data-name">Имя файла набора</label>
           <input type="text" id="p-data-name" spellcheck="false" autocomplete="off">
-          <p class="hint">Например, szn_dataset.csv. Пустое поле — имя по умолчанию.</p>
+          <p class="hint">Основа имени без метки версии и без расширения, по умолчанию data. Итоговое имя: набор-D-структура-S с расширением выбранного формата, например data-20261111T1247-structure-20261111T1247.csv.</p>
         </div>
         <div class="field">
           <label for="p-structure-name">Имя файла структуры</label>
           <input type="text" id="p-structure-name" spellcheck="false" autocomplete="off">
-          <p class="hint">Например, szn_structure.csv. Для XML структура имеет расширение .xsd.</p>
+          <p class="hint">Основа имени без метки версии и без расширения, по умолчанию structure. Итоговое имя: структура-S, например structure-20261111T1247.csv (для XML — .xsd). Метки и формат подставляются автоматически.</p>
         </div>
       </fieldset>
 
@@ -162,7 +162,7 @@
       </fieldset>
 
       <fieldset>
-        <legend>Версии и исторические ссылки</legend>
+        <legend>Версии</legend>
         <div class="field-pair">
           <div class="field">
             <label for="p-data-label">Метка версии данных (D)</label>
@@ -175,9 +175,9 @@
         </div>
         <p class="hint">Вид метки: ГГГГММДДTЧЧмм, например 20240315T0000. Пустые метки определяются автоматически: из версионного имени файла в «Гиперссылке (URL) на открытые данные»; для S — по последней опубликованной структуре из паспорта; иначе по текущему времени. Время запрашивается у серверов 0–3.ru.pool.ntp.org, а при их недоступности берётся из системных часов компьютера. Для новой структуры задайте S явно.</p>
         <div class="field">
-          <label for="p-history">Соответствия исторических ссылок</label>
-          <textarea id="p-history" rows="3" spellcheck="false" placeholder="https://example.ru/files/old.csv = data-20230110T0000-structure-20230110T0000"></textarea>
-          <p class="hint">По одной записи в строке: «URL = версионный ключ». Нужны только для прежних ссылок из паспорта, у которых имя файла не версионное.</p>
+          <label for="p-history">Исторические версии</label>
+          <textarea id="p-history" rows="3" spellcheck="false" placeholder="structure-20230110T0000,https://example.ru/storage?id=00a854c1"></textarea>
+          <p class="hint">По одной записи в строке, как в meta.csv: «ключ,URL» — имя версии без расширения, запятая, ссылка. Например: data-20230110T0000-structure-20230110T0000,https://… или structure-20230110T0000,https://… Записи добавляются в meta.csv как прошлые версии; ссылка может содержать «?» и не содержать имени файла. Прошлые версии можно перечислить и в паспорте: по одной ссылке в ячейке, начиная с P3 и Q3.</p>
         </div>
         <div class="field">
           <label for="p-prev-structure">Файл прежней структуры для сверки</label>

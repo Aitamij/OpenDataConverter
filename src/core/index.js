@@ -10,7 +10,7 @@ const { Diagnostics } = require('./diagnostics');
 const { openWorkbook, suitableSheets, fileSha256, BookError, SUPPORTED_EXT } = require('./workbook');
 const { PASSPORT_FIELDS, readPassportSheet, validatePassport } = require('./passport');
 const { readDatasetSheet } = require('./dataset');
-const { planPublication, needsClock, isValidLabel, defaultFileNames, STRUCTURE_EXT_OF, PASSPORT_FILE, REPORT_FILE } = require('./publication');
+const { planPublication, needsClock, isValidLabel, templateFileNames, STRUCTURE_EXT_OF, DEFAULT_BASE_NAMES, PASSPORT_FILE, REPORT_FILE } = require('./publication');
 const { currentTime, labelFromDate } = require('./clock');
 const serialize = require('./serialize');
 const { verifyArtifacts } = require('./verify');
@@ -175,14 +175,8 @@ async function runCheck(job, hooks = {}) {
   }
 
   // ── Формирование файлов ────────────────────────────────────────────────
+  // Имена файлов набора и структуры известны только после определения меток версий (план публикации).
   const fileNames = plan ? plan.fileNames : { passport: PASSPORT_FILE, data: null, structure: null, report: REPORT_FILE };
-  if (!plan) {
-    const d = defaultFileNames(format);
-    if (settings.scenario === 'manual') {
-      fileNames.data = settings.manual.dataFileName || d.data;
-      fileNames.structure = settings.manual.structureFileName || d.structure;
-    }
-  }
   let artifacts = null;
   let structureText = null;
   if (dataset) {
@@ -238,6 +232,7 @@ async function runCheck(job, hooks = {}) {
     kitDirName: plan ? plan.kitDirName : 'opendata-kit',
     labels: plan ? plan.labels : { D: null, S: null },
     labelSources: plan ? plan.labelSources : { D: null, S: null },
+    baseNames: plan ? plan.baseNames : DEFAULT_BASE_NAMES,
     clock: plan ? plan.clock : null,
     notes: plan ? plan.notes : [],
     registry: {
@@ -292,6 +287,7 @@ function buildPreview(passport, meta, plan, dataset) {
   if (passport) {
     for (const field of PASSPORT_FIELDS) {
       const entry = passport.fields[field.id];
+      const past = (entry && entry.history) || []; // ссылки на прошлые версии в ячейках ниже строки 2
       let target = field.key || '';
       if (field.id === 'dataUrl') target = 'текущая запись data-…-structure-…';
       if (field.id === 'structureDesc') target = 'текущая запись structure-… (описание — в предпросмотре)';
@@ -300,8 +296,8 @@ function buildPreview(passport, meta, plan, dataset) {
       preview.passport.push({
         n: field.n,
         header: field.header,
-        cell: entry ? entry.addr : '',
-        value: entry ? entry.text : '',
+        cell: entry ? (past.length ? `${entry.addr}:${past[past.length - 1].addr}` : entry.addr) : '',
+        value: entry ? [entry.text].concat(past.map((h) => h.text)).filter((t) => t !== '').join('\n') : '',
         found: !!entry,
         target,
         metaValue: field.key && meta[field.key] !== undefined ? meta[field.key] : '',
@@ -427,7 +423,8 @@ module.exports = {
   runCheck,
   runExport,
   buildCheckReport,
-  defaultFileNames,
+  templateFileNames,
+  DEFAULT_BASE_NAMES,
   cleanupTemp,
   inspectTarget,
   CancelledError,

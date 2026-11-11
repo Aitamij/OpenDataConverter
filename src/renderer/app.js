@@ -179,17 +179,23 @@
 
   // ── Отрисовка ────────────────────────────────────────────────────────────
 
+  /**
+   * Имена файлов комплекта. Шаблон: <набор>-<D>-<структура>-<S>.<формат> и <структура>-<S>.<расширение>;
+   * метки D и S становятся известны после проверки.
+   */
   function fileNamesPreview() {
     const p = state.params;
     const fmt = state.format;
     const r = state.result;
     if (r && r.files && r.files.data && r.files.structure) return { data: r.files.data, structure: r.files.structure, passport: r.files.passport, report: r.files.report };
-    if (p.scenario === 'parser') {
-      return { data: `data-<D>-structure-<S>.${fmt}`, structure: `structure-<S>.${STRUCTURE_EXT[fmt]}`, passport: 'meta.csv', report: 'validation-report.txt' };
-    }
+    const clean = (v, fallback) => (v || '').trim().replace(/\.(csv|xml|json|xsd)$/i, '') || fallback;
+    const dataBase = p.scenario === 'parser' ? 'data' : clean(p.dataFileName, 'data');
+    const structBase = p.scenario === 'parser' ? 'structure' : clean(p.structureFileName, 'structure');
+    const D = (p.dataLabel || '').trim() || '<D>';
+    const S = (p.structureLabel || '').trim() || '<S>';
     return {
-      data: p.dataFileName || `dataset.${fmt}`,
-      structure: p.structureFileName || `structure.${STRUCTURE_EXT[fmt]}`,
+      data: `${dataBase}-${D}-${structBase}-${S}.${fmt}`,
+      structure: `${structBase}-${S}.${STRUCTURE_EXT[fmt]}`,
       passport: 'meta.csv',
       report: 'validation-report.txt',
     };
@@ -481,8 +487,8 @@
       scenario === 'parser'
         ? 'Обязателен для импорта через HTML-парсер: подставляется в standardversion вместо значения 4.0 из книги.'
         : 'Необязателен: без URL в standardversion записывается значение 4.0.';
-    $('p-data-name').placeholder = `dataset.${state.format}`;
-    $('p-structure-name').placeholder = `structure.${STRUCTURE_EXT[state.format]}`;
+    $('p-data-name').placeholder = 'data';
+    $('p-structure-name').placeholder = 'structure';
   }
 
   function openParams() {

@@ -9,7 +9,7 @@
  *
  * Параметры: --format csv|xml|json, --scenario manual|parser, --passport-sheet, --dataset-sheet,
  *   --data-name, --structure-name, --base-url, --passport-url, --standard-url,
- *   --data-label, --structure-label, --history-keys "URL = ключ", --text-columns,
+ *   --data-label, --structure-label, --history-keys "ключ,URL", --text-columns,
  *   --previous-structure ФАЙЛ, --job ФАЙЛ.json, --report ФАЙЛ.txt, --json
  */
 

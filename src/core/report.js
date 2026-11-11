@@ -63,8 +63,8 @@ function buildReport({ result, run, kitFiles }) {
     L.push(`Публичный базовый URL: ${s.baseUrl || 'не задан'}`);
     L.push(`Адрес паспорта: ${s.passportUrl || (s.baseUrl ? 'по базовому URL' : 'не задан')}`);
   } else {
-    L.push(`Имя файла набора: ${s.manual.dataFileName || 'по умолчанию'}`);
-    L.push(`Имя файла структуры: ${s.manual.structureFileName || 'по умолчанию'}`);
+    L.push(`Основа имени файла набора: ${(result.baseNames && result.baseNames.data) || 'data'}`);
+    L.push(`Основа имени файла структуры: ${(result.baseNames && result.baseNames.structure) || 'structure'}`);
   }
   L.push(`URL версии методических рекомендаций: ${s.standardUrl || 'не задан'}`);
   const labelSource = (which) => {
@@ -80,7 +80,7 @@ function buildReport({ result, run, kitFiles }) {
   L.push(`Метка версии структуры (S): ${result.labels.S || 'не определена'}${labelSource('S')}`);
   L.push(`Текстовые столбцы: ${s.textColumns || 'не заданы'}`);
   if (s.historyKeys.trim()) {
-    L.push('Соответствия исторических ссылок:');
+    L.push('Исторические версии:');
     for (const line of s.historyKeys.split('\n')) if (line.trim()) L.push('  ' + line.trim());
   }
   if (s.previousStructurePath) L.push(`Файл прежней структуры для сверки: ${s.previousStructurePath}`);

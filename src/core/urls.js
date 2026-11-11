@@ -3,9 +3,11 @@
  * Работа со ссылками паспорта (раздел 5 ТЗ, «Правила работы со ссылками»).
  *
  * Используются только абсолютные HTTP(S) URL. Путь вида файл.csv/другой-файл.csv
- * прямой ссылкой не считается. В полях паспорта H, P и Q вместо прямой ссылки можно
+ * ошибочен. Для текущей версии в полях паспорта H, P2 и Q2 вместо ссылки на файл можно
  * указать каталог набора на сайте: имя файла дописывается при конвертировании.
- * Эквивалентные Unicode- и ASCII-представления IDN-домена считаются одним адресом.
+ * Ссылка может содержать параметры запроса и не содержать имени файла с расширением
+ * (адреса хранилищ вида …/storage?id=…). Эквивалентные Unicode- и ASCII-представления
+ * IDN-домена считаются одним адресом.
  */
 
 const DATA_EXT = ['csv', 'xml', 'json'];
@@ -95,22 +97,55 @@ function parseBaseUrl(text) {
 }
 
 /**
- * Ссылка поля паспорта: прямая ссылка на файл либо каталог на сайте.
- * Каталогом считается адрес, оканчивающийся на «/», и адрес, последний сегмент
- * которого не имеет расширения.
- * @returns {object} для файла — результат parseDirectUrl с kind: 'file';
- *   для каталога — { ok, kind: 'dir', original, base (с завершающим «/»), href }.
+ * Общий разбор ссылки паспорта или параметров. Виды ссылок:
+ *   file   — путь оканчивается именем файла с расширением (…/data-20240315T0000-structure-20230110T0000.csv);
+ *   dir    — путь оканчивается на «/» либо последний сегмент не имеет расширения: каталог на сайте;
+ *   opaque — адрес с параметрами запроса или фрагментом (…/storage?id=…): ссылка на файл,
+ *            имя и формат которого по адресу определить нельзя.
+ * Там, где каталог не имеет смысла (исторические версии), вид dir трактуется вызывающим кодом как opaque.
+ *
+ * @returns {{ok:boolean, kind?:string, original:string, href?:string, fileName?:string, ext?:string, base?:string,
+ *   problems:{code:string,message:string}[]}}
  */
-function parseSiteUrl(text) {
-  const direct = parseDirectUrl(text);
-  if (direct.ok) return Object.assign(direct, { kind: 'file' });
-  if (direct.problems.length === 1 && direct.problems[0].code === 'E402') {
-    const dir = parseBaseUrl(direct.original);
-    if (dir.ok && !dir.empty) {
-      return { ok: true, kind: 'dir', original: direct.original, base: dir.base, href: normalizeUrl(dir.base), problems: [] };
+function parseLink(text) {
+  const original = String(text == null ? '' : text).trim();
+  const problems = [];
+  const fail = (code, message) => {
+    problems.push({ code, message });
+    return { ok: false, original, problems };
+  };
+  if (!/^https?:\/\//i.test(original) || /\s/.test(original)) return fail('E401', `«${clip(original)}»`);
+  let url;
+  try {
+    url = new URL(original);
+  } catch (e) {
+    return fail('E401', `«${clip(original)}»`);
+  }
+  if (!url.hostname) return fail('E401', `«${clip(original)}»`);
+  if (url.username || url.password) return fail('E404', `«${clip(original)}»`);
+  const segments = url.pathname
+    .split('/')
+    .slice(1)
+    .map((seg) => {
+      try {
+        return decodeURIComponent(seg);
+      } catch (e) {
+        return seg;
+      }
+    });
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (FILE_LIKE_SEGMENT.test(segments[i])) {
+      return fail('E403', `в адресе «${clip(original)}» сегмент «${segments[i]}» является именем файла, но за ним следует «${segments.slice(i + 1).join('/') || '/'}»`);
     }
   }
-  return direct;
+  const result = { ok: true, original, href: url.href, fileName: '', ext: '', problems };
+  if (url.search || url.hash || /[?#]/.test(original)) return Object.assign(result, { kind: 'opaque' });
+  const last = segments.length ? segments[segments.length - 1] : '';
+  const dot = last.lastIndexOf('.');
+  if (last === '' || dot <= 0 || dot === last.length - 1) {
+    return Object.assign(result, { kind: 'dir', base: original.endsWith('/') ? original : original + '/' });
+  }
+  return Object.assign(result, { kind: 'file', fileName: last, ext: last.slice(dot + 1).toLowerCase() });
 }
 
 /** Каталог прямой ссылки: адрес до имени файла включительно с «/». */
@@ -166,4 +201,4 @@ function clip(s) {
   return t.length > 140 ? t.slice(0, 137) + '…' : t;
 }
 
-module.exports = { parseDirectUrl, parseSiteUrl, parseBaseUrl, directoryOf, normalizeUrl, sameUrl, cellUrls, DATA_EXT, STRUCTURE_EXT, clip };
+module.exports = { parseDirectUrl, parseLink, parseBaseUrl, directoryOf, normalizeUrl, sameUrl, cellUrls, DATA_EXT, STRUCTURE_EXT, clip };

@@ -1,35 +1,55 @@
 'use strict';
 /**
- * Имена файлов, метки версий и версионные записи паспорта (раздел 5 ТЗ).
+ * Имена файлов, метки версий и версионные записи паспорта (раздел 5 ТЗ с уточнениями заказчика).
+ *
+ * Имена файлов в обоих сценариях строятся по одному шаблону:
+ *   <набор>-<D>-<структура>-<S>.<формат>   и   <структура>-<S>.<расширение структуры>,
+ * где <набор> и <структура> — основы имён (по умолчанию data и structure; при ручной загрузке
+ * их можно задать в параметрах), D и S — метки версий ГГГГММДДTЧЧмм. Формат и метки
+ * подставляются автоматически. Ключи записей в meta.csv всегда имеют вид
+ * data-<D>-structure-<S> и structure-<S>.
  *
  * Сценарии:
- *   manual — ручная загрузка на Портал ОД: имена файлов из настроек, ссылки H, P, Q необязательны;
- *   parser — размещение на сайте поставщика для импорта HTML-парсером:
- *            data-<D>-structure-<S>.<формат> и structure-<S>.<расширение>, обе текущие ссылки обязательны.
+ *   manual — ручная загрузка на Портал ОД: ссылки H, P, Q необязательны;
+ *   parser — размещение на сайте поставщика для импорта HTML-парсером: основы имён
+ *            фиксированы (data и structure), обе текущие ссылки обязательны.
  *
  * Метки версий D и S:
  *   1) заданные вручную в параметрах;
  *   2) из версионного имени файла в явной ссылке H паспорта;
- *   3) для S — последняя опубликованная структура из поля Q;
+ *   3) для S — последняя опубликованная структура из паспорта или параметров;
  *   4) текущее время (сервер времени, при недоступности — системные часы), см. clock.js.
  * Даты паспорта (created, modified, valid) берутся только из книги.
  *
- * Ссылки H, P и Q: прямая ссылка на файл либо каталог набора на сайте — тогда имя
- * формируемого файла дописывается к каталогу. Пустые P и Q заполняются автоматически:
- * текущие записи версий формируются из ссылки на данные и имён файлов.
+ * Ссылки:
+ *   H, P2, Q2 — текущая версия: ссылка на файл, каталог набора на сайте (имя файла дописывается)
+ *               либо пусто (ссылка формируется автоматически);
+ *   P3…, Q3… — прошлые версии, по одной ссылке в ячейке до первой пустой ячейки столбца;
+ *   параметр «исторические версии» — строки «ключ,URL», как в meta.csv.
+ * Ссылка может содержать параметры запроса и не содержать имени файла: тогда ключ версии
+ * задаётся явно («ключ,URL» в ячейке или в параметрах).
  */
 
 const { isValidYmd, ymdCompact } = require('./values');
-const { parseDirectUrl, parseSiteUrl, parseBaseUrl, directoryOf, sameUrl, normalizeUrl, cellUrls, DATA_EXT, STRUCTURE_EXT, clip } = require('./urls');
+const { parseDirectUrl, parseLink, parseBaseUrl, directoryOf, sameUrl, normalizeUrl, cellUrls, DATA_EXT, STRUCTURE_EXT, clip } = require('./urls');
 const { describeClockSource } = require('./clock');
 
 const STRUCTURE_EXT_OF = { csv: 'csv', xml: 'xsd', json: 'json' };
 const PASSPORT_FILE = 'meta.csv';
 const REPORT_FILE = 'validation-report.txt';
+/** Основы имён файлов по умолчанию. */
+const DEFAULT_BASE_NAMES = { data: 'data', structure: 'structure' };
 
 const RE_LABEL = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})$/;
 const RE_DATA_KEY = /^data-(\d{8}T\d{4})-structure-(\d{8}T\d{4})$/;
 const RE_STRUCTURE_KEY = /^structure-(\d{8}T\d{4})$/;
+/** Имена файлов версий с произвольными основами: <набор>-<D>-<структура>-<S> и <структура>-<S>. */
+const RE_DATA_STEM = /^.+-(\d{8}T\d{4})-.+-(\d{8}T\d{4})$/;
+const RE_STRUCTURE_STEM = /^.+-(\d{8}T\d{4})$/;
+/** Метка в ключе, введённом пользователем: ГГГГММДДTЧЧмм, ГГГГ-ММ-ДД или ГГГГММДД. */
+const USER_LABEL = '(\\d{8}T\\d{4}|\\d{4}-\\d{2}-\\d{2}|\\d{8})';
+const RE_USER_DATA_KEY = new RegExp(`^.+?-${USER_LABEL}-.+?-${USER_LABEL}$`);
+const RE_USER_STRUCTURE_KEY = new RegExp(`^.+?-${USER_LABEL}$`);
 const RE_WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
 function isValidLabel(label) {
@@ -43,10 +63,64 @@ function splitName(fileName) {
   return { stem: fileName.slice(0, dot), ext: fileName.slice(dot + 1).toLowerCase() };
 }
 
-/** Метки D и S из версионного имени файла data-<D>-structure-<S>.<расширение>. */
+/** Ключ версии данных по имени файла без расширения либо null. */
+function dataKeyFromStem(stem) {
+  const m = RE_DATA_STEM.exec(stem);
+  return m && isValidLabel(m[1]) && isValidLabel(m[2]) ? { type: 'data', key: `data-${m[1]}-structure-${m[2]}`, D: m[1], S: m[2] } : null;
+}
+
+/** Ключ версии структуры по имени файла без расширения либо null. */
+function structureKeyFromStem(stem) {
+  if (RE_DATA_STEM.test(stem)) return null; // это имя файла набора, а не структуры
+  const m = RE_STRUCTURE_STEM.exec(stem);
+  return m && isValidLabel(m[1]) ? { type: 'structure', key: `structure-${m[1]}`, S: m[1] } : null;
+}
+
+/** Метка из ключа, введённого пользователем, в каноническом виде ГГГГММДДTЧЧмм. */
+function canonicalLabel(text) {
+  if (/^\d{8}T\d{4}$/.test(text)) return text;
+  return text.replace(/-/g, '') + 'T0000';
+}
+
+/**
+ * Разбор ключа версии, введённого пользователем («имя без формата», как в meta.csv).
+ * Допускаются произвольные основы имён и дата без времени: structure-2026-09-28 → structure-20260928T0000.
+ * @returns {{type:'data'|'structure', key:string, D?:string, S:string}|null}
+ */
+function parseUserKey(text) {
+  const raw = String(text || '').trim();
+  let m = RE_USER_DATA_KEY.exec(raw);
+  if (m) {
+    const D = canonicalLabel(m[1]);
+    const S = canonicalLabel(m[2]);
+    return isValidLabel(D) && isValidLabel(S) ? { type: 'data', key: `data-${D}-structure-${S}`, D, S } : null;
+  }
+  m = RE_USER_STRUCTURE_KEY.exec(raw);
+  if (m) {
+    const S = canonicalLabel(m[1]);
+    return isValidLabel(S) ? { type: 'structure', key: `structure-${S}`, S } : null;
+  }
+  return null;
+}
+
+/**
+ * Строка «ключ,URL» (как в meta.csv) либо прежняя запись «URL = ключ».
+ * @returns {{keyText:string, urlText:string}|null} null — строка не содержит ключа
+ */
+function parseKeyedLine(line) {
+  const text = String(line || '').trim();
+  const unquote = (v) => v.replace(/^"(.*)"$/, '$1').replace(/""/g, '"').trim();
+  let m = /^([^,\s]+)\s*,\s*("?https?:\/\/.*)$/i.exec(text);
+  if (m) return { keyText: m[1], urlText: unquote(m[2]) };
+  m = /^(https?:\/\/\S+)\s+(?:=>|->|=)?\s*(\S+)$/i.exec(text);
+  if (m) return { keyText: m[2], urlText: m[1] };
+  return null;
+}
+
+/** Метки D и S из версионного имени файла <набор>-<D>-<структура>-<S>.<расширение>. */
 function labelsFromFileName(fileName) {
-  const m = RE_DATA_KEY.exec(splitName(fileName).stem);
-  return m && isValidLabel(m[1]) && isValidLabel(m[2]) ? { D: m[1], S: m[2] } : null;
+  const key = dataKeyFromStem(splitName(fileName).stem);
+  return key ? { D: key.D, S: key.S } : null;
 }
 
 /** Метки из явной ссылки H паспорта, если она указывает на файл с версионным именем. */
@@ -55,8 +129,8 @@ function labelsFromDataUrl(passport) {
   if (!entry || !entry.cell) return null;
   const { urls } = cellUrls(entry.cell);
   if (urls.length !== 1) return null;
-  const parsed = parseDirectUrl(urls[0]);
-  return parsed.ok ? labelsFromFileName(parsed.fileName) : null;
+  const parsed = parseLink(urls[0]);
+  return parsed.ok && parsed.kind === 'file' ? labelsFromFileName(parsed.fileName) : null;
 }
 
 /**
@@ -68,53 +142,57 @@ function needsClock(passport, settings) {
   return !labelsFromDataUrl(passport);
 }
 
-function defaultFileNames(format) {
-  return { data: 'dataset.' + format, structure: 'structure.' + STRUCTURE_EXT_OF[format] };
+/** Имена файлов по шаблону; метки, которые ещё не известны, заменяются обозначениями <D> и <S>. */
+function templateFileNames(format, bases, labels) {
+  const b = bases || DEFAULT_BASE_NAMES;
+  const D = (labels && labels.D) || '<D>';
+  const S = (labels && labels.S) || '<S>';
+  return { data: `${b.data}-${D}-${b.structure}-${S}.${format}`, structure: `${b.structure}-${S}.${STRUCTURE_EXT_OF[format]}` };
 }
 
-function checkFileName(name, expectedExt, title, diag) {
-  const rule = { rule: 'Параметры: ' + title };
-  if (!/^[A-Za-z0-9А-Яа-яЁё _.()\-]{1,120}$/.test(name) || name.startsWith('.') || /[. ]$/.test(name) || RE_WINDOWS_RESERVED.test(name)) {
-    diag.add('E501', rule, `«${clip(name)}»`);
-    return false;
+/**
+ * Основа имени файла из параметров: без метки и без формата.
+ * Расширение, указанное по привычке (data.csv), отбрасывается.
+ * @returns {string|null} null — имя недопустимо (диагностика E501 записана)
+ */
+function readBaseName(raw, fallback, title, diag) {
+  let name = String(raw || '').trim();
+  if (name === '') return fallback;
+  name = name.replace(/\.(csv|xml|json|xsd)$/i, '').trim();
+  const bad = !/^[A-Za-z0-9А-Яа-яЁё _.()\-]{1,80}$/.test(name) || name.startsWith('.') || /[. ]$/.test(name) || RE_WINDOWS_RESERVED.test(name);
+  if (bad) {
+    diag.add('E501', { rule: 'Параметры: ' + title }, `«${clip(String(raw).trim())}»`);
+    return null;
   }
-  if (splitName(name).ext !== expectedExt) {
-    diag.add('E502', rule, `«${name}»: ожидается расширение .${expectedExt}`);
-    return false;
-  }
-  return true;
+  return name;
 }
 
-/** Разбор настройки «соответствия исторических ссылок»: строки вида «URL = ключ». */
-function parseHistoryKeys(text, diag) {
-  const map = new Map(); // нормализованный URL → { key, url, used }
-  const lines = String(text || '').split('\n');
-  lines.forEach((raw, i) => {
-    const line = raw.trim();
-    if (line === '') return;
-    const rule = { rule: `Параметры: соответствия исторических ссылок, строка ${i + 1}` };
-    const m = /^(\S+)\s*(?:=>|->|=|\s)\s*(data-\d{8}T\d{4}-structure-\d{8}T\d{4}|structure-\d{8}T\d{4})$/.exec(line);
-    if (!m) {
-      diag.add('E417', rule, `«${clip(line)}»`);
-      return;
-    }
-    const parsed = parseDirectUrl(m[1]);
-    if (!parsed.ok) {
-      for (const p of parsed.problems) diag.add(p.code, rule, p.message);
-      return;
-    }
-    const labels = m[2].match(/\d{8}T\d{4}/g);
-    if (!labels.every(isValidLabel)) {
-      diag.add('E411', rule, `«${m[2]}»`);
-      return;
-    }
-    if (map.has(parsed.href) && map.get(parsed.href).key !== m[2]) {
-      diag.add('E416', rule, `для ссылки «${clip(m[1])}» заданы разные ключи`);
-      return;
-    }
-    map.set(parsed.href, { key: m[2], url: m[1], used: false, line: i + 1 });
-  });
-  return map;
+/**
+ * Параметр «исторические версии»: строки «ключ,URL» (как в meta.csv) или «URL = ключ».
+ * @returns {object[]} записи { type, key, D, S, url, href, ext, fileName, line, rule, used }
+ */
+function parseHistory(text, diag) {
+  const out = [];
+  String(text || '')
+    .split('\n')
+    .forEach((raw, i) => {
+      const line = raw.trim();
+      if (line === '') return;
+      const rule = { rule: `Параметры: исторические версии, строка ${i + 1}` };
+      const keyed = parseKeyedLine(line);
+      const key = keyed ? parseUserKey(keyed.keyText) : null;
+      if (!keyed || !key) {
+        diag.add('E417', rule, `«${clip(line)}»`);
+        return;
+      }
+      const parsed = parseLink(keyed.urlText);
+      if (!parsed.ok) {
+        for (const p of parsed.problems) diag.add(p.code, rule, p.message);
+        return;
+      }
+      out.push(Object.assign({}, key, { url: parsed.original, href: parsed.href, ext: parsed.kind === 'file' ? parsed.ext : '', fileName: parsed.fileName, line: i + 1, rule, used: false }));
+    });
+  return out;
 }
 
 /**
@@ -134,11 +212,16 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
   const structExt = STRUCTURE_EXT_OF[format];
   const cellWhere = (entry, extra) => ({ book: ctx.book, sheet: ctx.sheet, cell: entry ? entry.addr : '', rule: extra || '' });
   const ruleWhere = (rule) => ({ rule });
+  /** Место версии для сообщения: ячейка паспорта или строка параметров. */
+  const placeOf = (where) => (where.cell ? 'ячейка ' + where.cell : where.rule);
+  /** Имя файла версии либо её адрес, если имени в адресе нет. */
+  const nameOf = (v) => v.fileName || clip(v.url);
 
   const plan = {
     labels: { D: null, S: null },
     labelSources: { D: null, S: null },
     clock: null,
+    baseNames: { data: DEFAULT_BASE_NAMES.data, structure: DEFAULT_BASE_NAMES.structure },
     fileNames: { passport: PASSPORT_FILE, data: null, structure: null, report: REPORT_FILE },
     versionRows: [],
     currentDataUrl: null,
@@ -169,93 +252,112 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     plan.passportUrl = base + PASSPORT_FILE;
   }
 
+  // ── Исторические версии из параметров ──────────────────────────────────
+  const history = parseHistory(settings.historyKeys, diag);
+  const historyByHref = new Map();
+  for (const h of history) {
+    const prev = historyByHref.get(h.href);
+    if (prev && prev.key !== h.key) diag.add('E416', h.rule, `для ссылки «${clip(h.url)}» заданы разные ключи: ${prev.key} и ${h.key}`);
+    else if (!prev) historyByHref.set(h.href, h);
+  }
+
   // ── Чтение ссылочных полей паспорта ────────────────────────────────────
-  /** @param {boolean} allowDir допускается каталог на сайте (поля H, P и Q) */
-  function readUrls(entry, allowedExt, single, allowDir) {
+  /**
+   * Ссылки одной ячейки. slot: 'current' — ячейка строки 2, 'history' — ячейки ниже.
+   * Элемент: { parsed, key (предварительный ключ версии), explicit (ключ задан явно), where, entry, slot, currentSlot }.
+   */
+  function readCell(entry, type, allowedExt, slot) {
     const out = [];
     if (!entry || !entry.cell) return out;
     const { urls, problems } = cellUrls(entry.cell);
     for (const p of problems) diag.add(p.code, cellWhere(entry), p.message);
-    if (single && urls.length > 1) {
-      diag.add('E401', cellWhere(entry), `в поле «${entry.field.header}» ожидается одна ссылка, указано ${urls.length}`);
-    }
     urls.forEach((text, i) => {
-      const parsed = allowDir ? parseSiteUrl(text) : parseDirectUrl(text);
       const rule = urls.length > 1 ? `строка ${i + 1} в ячейке` : '';
+      const where = cellWhere(entry, rule);
+      const keyed = parseKeyedLine(text);
+      let explicitKey = null;
+      if (keyed) {
+        explicitKey = parseUserKey(keyed.keyText);
+        if (!explicitKey || explicitKey.type !== type) {
+          diag.add('E417', where, `«${clip(text)}»: ожидается ключ вида ${type === 'data' ? 'data-ГГГГММДДTЧЧмм-structure-ГГГГММДДTЧЧмм' : 'structure-ГГГГММДДTЧЧмм'}`);
+          return;
+        }
+      }
+      const parsed = parseLink(keyed ? keyed.urlText : text);
       if (!parsed.ok) {
-        for (const p of parsed.problems) diag.add(p.code, cellWhere(entry, rule), p.message);
+        for (const p of parsed.problems) diag.add(p.code, where, p.message);
         return;
       }
-      if (parsed.kind === 'dir') {
-        // Каталог на сайте: имя формируемого файла дописывается при конвертировании.
-        parsed.entry = entry;
-        parsed.rule = rule;
-        out.push(parsed);
+      // Предварительный ключ: явный в ячейке → из параметров → из версионного имени файла.
+      let key = explicitKey;
+      let explicit = !!explicitKey;
+      if (!key) {
+        const mapped = historyByHref.get(parsed.href);
+        if (mapped) {
+          if (mapped.type !== type) {
+            diag.add('E417', mapped.rule, `ключ «${mapped.key}» не подходит для ссылки «${clip(parsed.original)}» из ячейки ${entry.addr}`);
+            return;
+          }
+          key = mapped;
+          explicit = true;
+          mapped.used = true;
+        }
+      }
+      if (parsed.kind === 'file' && !explicit && !allowedExt.includes(parsed.ext)) {
+        diag.add('E405', where, `«${parsed.fileName}»: допустимы расширения ${allowedExt.map((e) => '.' + e).join(', ')}`);
         return;
       }
-      if (!allowedExt.includes(parsed.ext)) {
-        diag.add('E405', cellWhere(entry, rule), `«${parsed.fileName}»: допустимы расширения ${allowedExt.map((e) => '.' + e).join(', ')}`);
-        return;
+      if (!key && parsed.kind === 'file') {
+        const stem = splitName(parsed.fileName).stem;
+        key = type === 'data' ? dataKeyFromStem(stem) : structureKeyFromStem(stem);
       }
-      parsed.entry = entry;
-      parsed.rule = rule;
-      out.push(parsed);
+      out.push({
+        parsed,
+        key: key ? { type: key.type, key: key.key, D: key.D, S: key.S } : null,
+        explicit,
+        where,
+        entry,
+        slot,
+        currentSlot: slot === 'current' && urls.length === 1,
+      });
     });
     return out;
   }
+  /** Ссылки поля со списком версий: ячейка строки 2 и ячейки прошлых версий ниже неё. */
+  function readField(entry, type, allowedExt) {
+    let out = readCell(entry, type, allowedExt, 'current');
+    for (const h of (entry && entry.history) || []) out = out.concat(readCell(h, type, allowedExt, 'history'));
+    return out;
+  }
 
-  const isDir = (u) => u.kind === 'dir';
-  const isFile = (u) => u.kind !== 'dir';
-  const hList = readUrls(f.dataUrl, DATA_EXT, true, true);
-  const hOne = hList.length === 1 ? hList[0] : null;
-  const H = hOne && isFile(hOne) ? hOne : null; // явная ссылка на файл набора
-  const hDir = hOne && isDir(hOne) ? hOne : null; // каталог набора на сайте
-  const pAll = readUrls(f.dataVersions, DATA_EXT, false, true);
-  const pList = pAll.filter(isFile);
-  const pDirs = pAll.filter(isDir);
-  const qAll = readUrls(f.structureVersions, STRUCTURE_EXT, false, true);
-  const qList = qAll.filter(isFile);
-  const qDirs = qAll.filter(isDir);
+  const hItems = readCell(f.dataUrl, 'data', DATA_EXT, 'current');
+  if (hItems.length > 1) diag.add('E401', cellWhere(f.dataUrl), `в поле «${f.dataUrl.field.header}» ожидается одна ссылка, указано ${hItems.length}`);
+  const hItem = hItems.length === 1 ? hItems[0] : null;
+  const pItems = readField(f.dataVersions, 'data', DATA_EXT);
+  const qItems = readField(f.structureVersions, 'structure', STRUCTURE_EXT);
 
-  // Поле J: текстовое описание, имя файла структуры либо прямой URL структуры.
-  let jUrl = null;
+  // Поле J: текстовое описание, имя файла структуры либо URL структуры.
+  let jItem = null;
   let jFileName = null;
   const jEntry = f.structureDesc;
   if (jEntry && jEntry.cell) {
     const hasHttpLink = jEntry.cell.links.some((l) => /^https?:\/\//i.test(l));
     if (hasHttpLink || /^https?:\/\//i.test(jEntry.text)) {
-      const list = readUrls(jEntry, STRUCTURE_EXT, true, false);
-      if (list.length === 1) jUrl = list[0];
+      const list = readCell(jEntry, 'structure', STRUCTURE_EXT, 'current');
+      if (list.length > 1) diag.add('E401', cellWhere(jEntry), `в поле «${jEntry.field.header}» ожидается одна ссылка, указано ${list.length}`);
+      if (list.length === 1) {
+        if (list[0].parsed.kind === 'dir') diag.add('E402', cellWhere(jEntry), `«${clip(list[0].parsed.original)}»`);
+        else jItem = list[0];
+      }
     } else if (/^[^\s/\\]+\.[A-Za-z0-9]{1,5}$/.test(jEntry.text)) {
       jFileName = jEntry.text;
     }
   }
 
-  const history = parseHistoryKeys(settings.historyKeys, diag);
-
-  // ── Разбор версий из P и Q ─────────────────────────────────────────────
-  const structures = new Map(); // key → { key, S, url, href, ext, where }
-  const dataVersions = new Map(); // key → { key, D, S, url, href, ext, where }
-
-  function keyFor(parsed, re, manualCurrentName, manualCurrentKey) {
-    const { stem } = splitName(parsed.fileName);
-    if (re.test(stem)) return stem;
-    const mapped = history.get(parsed.href);
-    if (mapped) {
-      mapped.used = true;
-      if (re.test(mapped.key)) return mapped.key;
-      diag.add('E417', ruleWhere(`Параметры: соответствия исторических ссылок, строка ${mapped.line}`), `ключ «${mapped.key}» не подходит для ссылки «${clip(parsed.original)}»`);
-      return null;
-    }
-    if (manualCurrentName && parsed.fileName === manualCurrentName && manualCurrentKey) return manualCurrentKey;
-    diag.add('E414', cellWhere(parsed.entry, parsed.rule), `«${clip(parsed.original)}»`);
-    return null;
-  }
-
   // ── Метки версий ───────────────────────────────────────────────────────
   // Порядок источников: параметры → версионное имя файла в ссылке H → (для S) последняя
-  // опубликованная структура из Q → текущее время.
-  const hLabels = H ? labelsFromFileName(H.fileName) : null;
+  // опубликованная структура → текущее время.
+  const hLabels = hItem && hItem.parsed.kind === 'file' && !hItem.explicit ? labelsFromFileName(hItem.parsed.fileName) : null;
   const clockLabel = clock && isValidLabel(clock.label) ? clock.label : null;
   const sources = { D: null, S: null };
   let clockUsed = false;
@@ -281,8 +383,17 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
   if (D && dates.modified && D.slice(0, 8) !== ymdCompact(dates.modified)) {
     const text = `метка ${D}, дата последнего изменения ${ymdCompact(dates.modified)}${f.modified ? ' (' + f.modified.addr + ')' : ''}`;
     if (sources.D === 'clock') diag.add('W430', f.modified ? cellWhere(f.modified) : ruleWhere('метка версии данных (D)'), text);
-    else if (sources.D === 'passport') diag.add('E412', cellWhere(H.entry), text);
+    else if (sources.D === 'passport') diag.add('E412', hItem.where, text);
     else diag.add('E412', ruleWhere('Параметры: метка версии данных (D)'), text);
+  }
+
+  /** Последняя опубликованная структура (не позднее метки D): из поля Q и из параметров. */
+  function latestPublishedStructure() {
+    const known = [];
+    for (const q of qItems) if (q.key) known.push(q.key.S);
+    for (const h of history) if (h.type === 'structure') known.push(h.S);
+    const eligible = known.filter((s) => !D || s <= D).sort();
+    return eligible.length ? eligible[eligible.length - 1] : null;
   }
 
   let S = (settings.structureLabel || '').trim();
@@ -314,17 +425,6 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     }
   }
 
-  /** Последняя опубликованная структура из Q (не позднее метки D). */
-  function latestPublishedStructure() {
-    const known = [];
-    for (const q of qList) {
-      const m = RE_STRUCTURE_KEY.exec(splitName(q.fileName).stem) || RE_STRUCTURE_KEY.exec((history.get(q.href) || {}).key || '');
-      if (m && isValidLabel(m[1])) known.push(m[1]);
-    }
-    const eligible = known.filter((s) => !D || s <= D).sort();
-    return eligible.length ? eligible[eligible.length - 1] : null;
-  }
-
   if (D && S && S > D) {
     diag.add('E413', ruleWhere('Параметры: метки версий'), `S = ${S}, D = ${D}`);
   }
@@ -335,31 +435,21 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
   const curStructKey = S ? `structure-${S}` : null;
 
   // ── Имена файлов ───────────────────────────────────────────────────────
-  if (parser) {
-    plan.fileNames.data = curDataKey ? `${curDataKey}.${format}` : null;
-    plan.fileNames.structure = curStructKey ? `${curStructKey}.${structExt}` : null;
-  } else {
-    const defaults = defaultFileNames(format);
-    const dataName = (settings.manual.dataFileName || '').trim() || defaults.data;
-    const structName = (settings.manual.structureFileName || '').trim() || defaults.structure;
-    const okData = checkFileName(dataName, format, 'имя файла набора', diag);
-    const okStruct = checkFileName(structName, structExt, 'имя файла структуры', diag);
-    const reserved = [PASSPORT_FILE, REPORT_FILE];
-    const lower = (s) => s.toLowerCase();
-    if (okData && okStruct && lower(dataName) === lower(structName)) {
-      diag.add('E503', ruleWhere('Параметры: имена файлов'), `«${dataName}»`);
-    }
-    for (const [name, ok] of [[dataName, okData], [structName, okStruct]]) {
-      if (ok && reserved.map(lower).includes(lower(name))) {
-        diag.add('E503', ruleWhere('Параметры: имена файлов'), `имя «${name}» занято служебным файлом комплекта`);
-      }
-    }
-    plan.fileNames.data = okData ? dataName : null;
-    plan.fileNames.structure = okStruct ? structName : null;
+  // Шаблон един: <набор>-<D>-<структура>-<S>.<формат> и <структура>-<S>.<расширение>.
+  // Основы имён задаются только при ручной загрузке; для HTML-парсера они фиксированы.
+  const dataBase = parser ? DEFAULT_BASE_NAMES.data : readBaseName(settings.manual.dataFileName, DEFAULT_BASE_NAMES.data, 'имя файла набора', diag);
+  const structBase = parser ? DEFAULT_BASE_NAMES.structure : readBaseName(settings.manual.structureFileName, DEFAULT_BASE_NAMES.structure, 'имя файла структуры', diag);
+  if (dataBase && structBase) {
+    plan.baseNames = { data: dataBase, structure: structBase };
+    if (curDataKey) plan.fileNames.data = `${dataBase}-${D}-${structBase}-${S}.${format}`;
+    if (curStructKey) plan.fileNames.structure = `${structBase}-${S}.${structExt}`;
   }
   const names = plan.fileNames;
 
-  // ── Версии структуры из Q ──────────────────────────────────────────────
+  // ── Версии из паспорта и параметров ────────────────────────────────────
+  const structures = new Map(); // key → { key, S, url, href, ext, fileName, where, named }
+  const dataVersions = new Map(); // key → { key, D, S, url, href, ext, fileName, where, named }
+
   function addVersion(map, version, where) {
     const prev = map.get(version.key);
     if (prev) {
@@ -370,55 +460,96 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     map.set(version.key, version);
   }
 
-  for (const q of qList) {
-    const key = keyFor(q, RE_STRUCTURE_KEY, parser ? null : names.structure, curStructKey);
-    if (!key) continue;
-    const label = RE_STRUCTURE_KEY.exec(key)[1];
-    const where = cellWhere(q.entry, q.rule);
-    if (!isValidLabel(label)) {
-      diag.add('E411', where, `«${key}»`);
-      continue;
+  /**
+   * Распределение ссылок поля: версии с ключом, каталоги и явные ссылки на текущую версию.
+   * @returns {{dirs: object[], direct: object[]}}
+   */
+  function classify(items, map, currentName) {
+    const dirs = [];
+    const direct = [];
+    for (const item of items) {
+      const { parsed, where } = item;
+      if (item.key) {
+        addVersion(
+          map,
+          {
+            key: item.key.key,
+            D: item.key.D,
+            S: item.key.S,
+            url: parsed.original,
+            href: parsed.href,
+            ext: parsed.kind === 'file' ? parsed.ext : '',
+            fileName: parsed.fileName,
+            where,
+            named: parsed.kind === 'file' && !item.explicit, // имя файла можно сверить с формируемым
+          },
+          where
+        );
+        continue;
+      }
+      // Ссылка без ключа версии: допустима только для текущей версии (ячейка строки 2).
+      if (parsed.kind === 'dir' && item.slot === 'current') {
+        dirs.push(item); // каталог набора на сайте: имя файла дописывается
+      } else if (item.currentSlot && parsed.kind !== 'dir') {
+        // Явная ссылка на текущий файл, имя которого не совпадает с формируемым или не видно в адресе.
+        if (parsed.kind === 'file' && currentName && parsed.fileName !== currentName) {
+          diag.add('W431', where, `в ссылке указан файл «${parsed.fileName}», формируется «${currentName}»`);
+        }
+        direct.push(item);
+      } else {
+        diag.add('E414', where, `«${clip(parsed.original)}»`);
+      }
     }
-    addVersion(structures, { key, S: label, url: q.original, href: q.href, ext: q.ext, fileName: q.fileName, where }, where);
+    return { dirs, direct };
   }
-  for (const p of pList) {
-    const key = keyFor(p, RE_DATA_KEY, parser ? null : names.data, curDataKey);
-    if (!key) continue;
-    const m = RE_DATA_KEY.exec(key);
-    const where = cellWhere(p.entry, p.rule);
-    if (!isValidLabel(m[1]) || !isValidLabel(m[2])) {
-      diag.add('E411', where, `«${key}»`);
-      continue;
-    }
-    addVersion(dataVersions, { key, D: m[1], S: m[2], url: p.original, href: p.href, ext: p.ext, fileName: p.fileName, where }, where);
-  }
-  for (const [, h] of history) {
-    if (!h.used) diag.add('W425', ruleWhere(`Параметры: соответствия исторических ссылок, строка ${h.line}`), `«${clip(h.url)}»`);
+
+  const qSorted = classify(qItems, structures, names.structure);
+  const pSorted = classify(pItems, dataVersions, names.data);
+  // Исторические версии из параметров, которых нет в паспорте, добавляются как есть.
+  for (const h of history) {
+    if (h.used || historyByHref.get(h.href) !== h) continue;
+    const version = { key: h.key, D: h.D, S: h.S, url: h.url, href: h.href, ext: h.ext, fileName: h.fileName, where: h.rule, named: false };
+    addVersion(h.type === 'data' ? dataVersions : structures, version, h.rule);
   }
 
   // ── Текущая ссылка на данные ───────────────────────────────────────────
+  // hasDirectory: ссылка построена из каталога или указывает на формируемый файл по имени —
+  // рядом можно разместить структуру и паспорт. Для адресов вида …/storage?id=… и для файлов
+  // с другим именем каталог набора неизвестен.
+  let dataUrlHasDirectory = false;
   if (names.data) {
     const candidates = [];
-    if (base) candidates.push({ title: 'базовый URL + имя файла', url: base + names.data, where: ruleWhere('Параметры: публичный базовый URL') });
-    if (H) {
-      if (H.fileName !== names.data) {
-        diag.add('E407', cellWhere(H.entry), `в ссылке указан файл «${H.fileName}», формируется «${names.data}»`);
+    const push = (title, url, where, hasDirectory) => candidates.push({ title, url, where, hasDirectory });
+    if (base) push('базовый URL + имя файла', base + names.data, ruleWhere('Параметры: публичный базовый URL'), true);
+    if (hItem) {
+      const { parsed, where } = hItem;
+      const title = 'ячейка ' + hItem.entry.addr;
+      if (hItem.explicit) {
+        // Ключ версии задан явно (в ячейке или в параметрах): ссылка принимается, если это текущая версия.
+        if (hItem.key.key === curDataKey) push(title, parsed.original, where, false);
+        else diag.add('E407', where, `ссылке соответствует версия ${hItem.key.key}, формируется ${curDataKey || '?'}`);
+      } else if (parsed.kind === 'dir') {
+        push(`каталог из ячейки ${hItem.entry.addr} + имя файла`, parsed.base + names.data, where, true);
+      } else if (parsed.kind === 'opaque') {
+        push(title, parsed.original, where, false);
+      } else if (parsed.fileName === names.data) {
+        push(title, parsed.original, where, true);
+      } else if (hItem.key) {
+        // Имя версионное, но не совпадает с формируемым: другая версия либо другие основы имён.
+        diag.add('E407', where, `в ссылке указан файл «${parsed.fileName}», формируется «${names.data}»`);
       } else {
-        candidates.push({ title: 'ячейка ' + H.entry.addr, url: H.original, where: cellWhere(H.entry) });
+        diag.add('W431', where, `в ссылке указан файл «${parsed.fileName}», формируется «${names.data}»`);
+        push(title, parsed.original, where, false);
       }
     }
-    if (hDir) {
-      candidates.push({ title: `каталог из ячейки ${hDir.entry.addr} + имя файла`, url: hDir.base + names.data, where: cellWhere(hDir.entry) });
-    }
-    for (const d of pDirs) {
-      candidates.push({ title: `каталог из ячейки ${d.entry.addr} + имя файла`, url: d.base + names.data, where: cellWhere(d.entry, d.rule) });
-    }
+    for (const d of pSorted.dirs) push(`каталог из ячейки ${d.entry.addr} + имя файла`, d.parsed.base + names.data, d.where, true);
+    for (const d of pSorted.direct) push('ячейка ' + d.entry.addr, d.parsed.original, d.where, false);
     const fromP = curDataKey ? dataVersions.get(curDataKey) : null;
     if (fromP) {
-      if (fromP.fileName !== names.data) {
+      if (fromP.named && fromP.fileName !== names.data) {
         diag.add('E407', fromP.where, `для версии ${curDataKey} указан файл «${fromP.fileName}», формируется «${names.data}»`);
       } else {
-        candidates.push({ title: 'версии данных (ячейка ' + fromP.where.cell + ')', url: fromP.url, where: fromP.where });
+        push(`версии данных (${placeOf(fromP.where)})`, fromP.url, fromP.where, fromP.named);
       }
     }
     if (candidates.length) {
@@ -429,6 +560,7 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
         }
       }
       plan.currentDataUrl = chosen.url;
+      dataUrlHasDirectory = chosen.hasDirectory;
     }
   }
   if (parser && !plan.currentDataUrl && names.data) {
@@ -436,7 +568,7 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
   }
 
   // Адрес паспорта для записи реестра: если не задан в параметрах — meta.csv в каталоге набора.
-  if (!plan.passportUrl && (settings.passportUrl || '').trim() === '' && plan.currentDataUrl) {
+  if (!plan.passportUrl && (settings.passportUrl || '').trim() === '' && plan.currentDataUrl && dataUrlHasDirectory) {
     plan.passportUrl = directoryOf(plan.currentDataUrl) + PASSPORT_FILE;
   }
   if (parser && !plan.passportUrl && (settings.passportUrl || '').trim() === '') {
@@ -444,33 +576,51 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
   }
 
   // ── Текущая ссылка на структуру ────────────────────────────────────────
+  let structureFromPassport = false;
   if (names.structure) {
     const candidates = [];
-    if (base) candidates.push({ title: 'базовый URL + имя файла', url: base + names.structure, where: ruleWhere('Параметры: публичный базовый URL') });
-    if (jUrl) {
-      if (jUrl.fileName !== names.structure) {
-        diag.add('E219', cellWhere(jEntry), `в ссылке указан файл «${jUrl.fileName}», формируется «${names.structure}»`);
+    const push = (title, url, where) => candidates.push({ title, url, where });
+    if (base) push('базовый URL + имя файла', base + names.structure, ruleWhere('Параметры: публичный базовый URL'));
+    if (jItem) {
+      const { parsed } = jItem;
+      const where = cellWhere(jEntry);
+      if (jItem.explicit) {
+        if (jItem.key.key === curStructKey) push('ячейка ' + jEntry.addr, parsed.original, where);
+        else diag.add('E219', where, `ссылке соответствует версия ${jItem.key.key}, формируется ${curStructKey || '?'}`);
+      } else if (parsed.kind === 'file' && parsed.fileName !== names.structure) {
+        if (jItem.key) {
+          diag.add('E219', where, `в ссылке указан файл «${parsed.fileName}», формируется «${names.structure}»`);
+        } else {
+          diag.add('W431', where, `в ссылке указан файл «${parsed.fileName}», формируется «${names.structure}»`);
+          push('ячейка ' + jEntry.addr, parsed.original, where);
+        }
       } else {
-        candidates.push({ title: 'ячейка ' + jEntry.addr, url: jUrl.original, where: cellWhere(jEntry) });
+        push('ячейка ' + jEntry.addr, parsed.original, where);
       }
     } else if (jFileName && jFileName !== names.structure) {
       diag.add('E219', cellWhere(jEntry), `указано имя «${jFileName}», формируется «${names.structure}»`);
     }
     const fromQ = curStructKey ? structures.get(curStructKey) : null;
     if (fromQ) {
-      if (fromQ.fileName !== names.structure) {
+      if (fromQ.named && fromQ.fileName !== names.structure) {
         diag.add('E408', fromQ.where, `для версии ${curStructKey} указан файл «${fromQ.fileName}», формируется «${names.structure}»`);
       } else {
-        candidates.push({ title: 'версии структуры (ячейка ' + fromQ.where.cell + ')', url: fromQ.url, where: fromQ.where });
+        push(`версии структуры (${placeOf(fromQ.where)})`, fromQ.url, fromQ.where);
         plan.structureReused = true;
+        structureFromPassport = true;
       }
     }
-    for (const d of qDirs) {
-      candidates.push({ title: `каталог из ячейки ${d.entry.addr} + имя файла`, url: d.base + names.structure, where: cellWhere(d.entry, d.rule) });
+    for (const d of qSorted.dirs) {
+      push(`каталог из ячейки ${d.entry.addr} + имя файла`, d.parsed.base + names.structure, d.where);
+      structureFromPassport = true;
     }
-    if (candidates.length === 0 && plan.currentDataUrl) {
+    for (const d of qSorted.direct) {
+      push('ячейка ' + d.entry.addr, d.parsed.original, d.where);
+      structureFromPassport = true;
+    }
+    if (candidates.length === 0 && plan.currentDataUrl && dataUrlHasDirectory) {
       // Ссылка на структуру в паспорте не указана: файл структуры размещается рядом с файлом набора.
-      candidates.push({ title: 'каталог текущей ссылки на данные + имя файла', url: directoryOf(plan.currentDataUrl) + names.structure, where: ruleWhere('текущая версия структуры') });
+      push('каталог текущей ссылки на данные + имя файла', directoryOf(plan.currentDataUrl) + names.structure, ruleWhere('текущая версия структуры'));
     }
     if (candidates.length) {
       const chosen = candidates[0];
@@ -487,6 +637,7 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
   }
 
   // ── Сведение текущей пары и истории ────────────────────────────────────
+  const dataFromPassport = !!(curDataKey && dataVersions.has(curDataKey)) || pSorted.dirs.length > 0 || pSorted.direct.length > 0;
   if (plan.currentStructureUrl && curStructKey) {
     structures.set(curStructKey, {
       key: curStructKey,
@@ -520,8 +671,9 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     if (!st) {
       // Для текущей версии в режиме HTML-парсера отсутствие структуры уже отражено ошибкой E410.
       if (!(v.current && parser)) diag.add('E415', v.where, `для ${v.key} не найдена запись ${sKey}`);
-    } else if (STRUCTURE_EXT_OF[v.ext] !== st.ext) {
-      diag.add('E405', v.where, `набор «${v.fileName}» и структура «${st.fileName}» имеют несоответствующие друг другу форматы`);
+    } else if (v.ext && st.ext && STRUCTURE_EXT_OF[v.ext] !== st.ext) {
+      // Формат сверяется, только когда он виден в адресе обеих ссылок.
+      diag.add('E405', v.where, `набор «${nameOf(v)}» и структура «${nameOf(st)}» имеют несоответствующие друг другу форматы`);
     }
     if (v.S > v.D) diag.add('E413', v.where, `в ключе ${v.key} метка структуры позже метки данных`);
     const same = byD.get(v.D);
@@ -532,7 +684,7 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     }
     if (!v.current) {
       if (D && v.D > D) diag.add('E427', v.where, `${v.key} новее текущей метки D = ${D}`);
-      if (v.ext !== format) diag.add('W421', v.where, `«${v.fileName}»`);
+      if (v.ext && v.ext !== format) diag.add('W421', v.where, `«${nameOf(v)}»`);
       if (S && v.S > S && (!D || v.D <= D)) diag.add('W428', v.where, `${v.key}: структура ${v.S} новее текущей ${S}`);
     }
   }
@@ -548,10 +700,10 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     plan.notes.push('Публичные URL не заданы: версионные строки data-… и structure-… в meta.csv опущены.');
   }
   const auto = [];
-  if (pAll.length === 0 && plan.currentDataUrl && curDataKey) auto.push(curDataKey);
-  if (qAll.length === 0 && plan.currentStructureUrl && curStructKey) auto.push(curStructKey);
+  if (!dataFromPassport && plan.currentDataUrl && curDataKey) auto.push(curDataKey);
+  if (!structureFromPassport && plan.currentStructureUrl && curStructKey) auto.push(curStructKey);
   if (auto.length) {
-    plan.notes.push(`Поля версий в паспорте не заполнены: ${auto.length > 1 ? 'записи' : 'запись'} ${auto.join(' и ')} в meta.csv ${auto.length > 1 ? 'сформированы' : 'сформирована'} автоматически.`);
+    plan.notes.push(`Текущая версия в столбцах версий паспорта не указана: ${auto.length > 1 ? 'записи' : 'запись'} ${auto.join(' и ')} в meta.csv ${auto.length > 1 ? 'сформированы' : 'сформирована'} автоматически.`);
   }
   if (plan.clock) {
     const which = [sources.D === 'clock' ? 'D' : null, sources.S === 'clock' ? 'S' : null].filter(Boolean).join(' и ');
@@ -563,4 +715,18 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
   return plan;
 }
 
-module.exports = { planPublication, needsClock, labelsFromDataUrl, defaultFileNames, isValidLabel, STRUCTURE_EXT_OF, PASSPORT_FILE, REPORT_FILE, RE_DATA_KEY, RE_STRUCTURE_KEY };
+module.exports = {
+  planPublication,
+  needsClock,
+  labelsFromDataUrl,
+  templateFileNames,
+  parseUserKey,
+  parseKeyedLine,
+  isValidLabel,
+  STRUCTURE_EXT_OF,
+  DEFAULT_BASE_NAMES,
+  PASSPORT_FILE,
+  REPORT_FILE,
+  RE_DATA_KEY,
+  RE_STRUCTURE_KEY,
+};
