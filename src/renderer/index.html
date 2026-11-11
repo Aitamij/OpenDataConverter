@@ -26,6 +26,7 @@
           <label for="passport-sheet">Лист</label>
           <select id="passport-sheet"></select>
         </div>
+        <p class="note note-warning passport-note" id="passport-note" role="note" hidden></p>
       </div>
     </section>
 
@@ -61,7 +62,7 @@
       <div class="step-label"><span class="step-num" aria-hidden="true">4</span><h2 id="h-out">Папка результата</h2></div>
       <div class="step-body">
         <div class="path-row">
-          <input type="text" id="out-dir" aria-labelledby="h-out" aria-describedby="out-hint" placeholder="Папка, в которой будет создан каталог комплекта" spellcheck="false" autocomplete="off">
+          <input type="text" id="out-dir" aria-labelledby="h-out" aria-describedby="out-hint" placeholder="Папка, в которой будут создаваться каталоги комплектов" spellcheck="false" autocomplete="off">
           <button type="button" class="btn" id="btn-out">Выбрать папку…</button>
         </div>
         <p class="hint" id="out-hint"></p>
@@ -143,7 +144,7 @@
         <div class="field">
           <label for="p-base-url">Публичный базовый URL</label>
           <input type="text" id="p-base-url" spellcheck="false" autocomplete="off" placeholder="https://example.ru/opendata/7712345678-showrooms/">
-          <p class="hint">Каталог набора на сайте поставщика. Из него формируются отсутствующие текущие ссылки на данные и структуру. Каталог можно указать и прямо в паспорте — в полях ссылок на данные и на версии: имя файла будет дописано автоматически.</p>
+          <p class="hint">Каталог набора на сайте поставщика. Из него формируются отсутствующие текущие ссылки на данные и структуру. Каталог можно указать и прямо в паспорте — в поле ссылки на данные и в строке 2 столбцов версий; адрес каталога в паспорте должен оканчиваться на «/», иначе он считается ссылкой на файл.</p>
         </div>
         <div class="field">
           <label for="p-passport-url">Адрес паспорта</label>

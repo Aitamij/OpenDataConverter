@@ -17,7 +17,8 @@
  * Метки версий D и S:
  *   1) заданные вручную в параметрах;
  *   2) из версионного имени файла в явной ссылке H паспорта;
- *   3) для S — последняя опубликованная структура из паспорта или параметров;
+ *   3) для S — последняя опубликованная структура из паспорта или параметров (если в Q2
+ *      нет прямой ссылки на текущую структуру);
  *   4) текущее время (сервер времени, при недоступности — системные часы), см. clock.js.
  * Даты паспорта (created, modified, valid) берутся только из книги.
  *
@@ -408,7 +409,10 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     S = hLabels.S;
     sources.S = 'passport';
   } else {
-    const published = latestPublishedStructure();
+    // Прямая ссылка на текущую структуру в Q2 (без версионного имени) означает новую структуру:
+    // метка прежней опубликованной структуры в этом случае не подставляется.
+    const explicitCurrentStructure = qItems.some((q) => q.currentSlot && !q.key && q.parsed.kind !== 'dir');
+    const published = explicitCurrentStructure ? null : latestPublishedStructure();
     if (published) {
       S = published;
       sources.S = 'published';

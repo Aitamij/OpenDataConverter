@@ -103,7 +103,11 @@
 
   const bookReady = (b) => b.ok && b.sheet !== '';
   const canCheck = () => !busy() && bookReady(state.passport) && bookReady(state.dataset);
-  const canExport = () => state.phase === 'ready' && state.outDir.trim() !== '';
+  /** После нажатия «Сформировать комплект» повторный запуск блокируется на это время. */
+  const EXPORT_LOCK_MS = 3000;
+  let exportLockUntil = 0;
+  const exportLocked = () => Date.now() < exportLockUntil;
+  const canExport = () => (state.phase === 'ready' || state.phase === 'exported') && state.outDir.trim() !== '' && !exportLocked();
 
   /** Смена источника, листа или параметров обработки сбрасывает состояние проверки. */
   function invalidate() {
@@ -177,6 +181,29 @@
     select.disabled = busy();
   }
 
+  /**
+   * Предупреждение под полем паспорта: ссылка H должна указывать на актуальную версию.
+   * После проверки дополняется метками, если они взяты из имени файла в этой ссылке.
+   */
+  function renderPassportNote() {
+    const note = $('passport-note');
+    const book = state.passport;
+    if (!book.ok) {
+      note.hidden = true;
+      return;
+    }
+    const r = state.result;
+    const field = r && r.preview ? r.preview.passport.find((x) => x.n === 8) : null;
+    const cell = field && field.cell ? field.cell : 'H2';
+    let text = `Проверьте ссылку в поле «Гиперссылка (URL) на открытые данные» (${cell}): она должна указывать на актуальную версию набора либо на каталог набора (адрес с «/» в конце), а не на прошлую версию. Если в ссылке версионное имя файла, метки версий и имена файлов берутся из него.`;
+    const fromLink = r && r.labelSources && (r.labelSources.D === 'passport' || r.labelSources.S === 'passport');
+    if (fromLink) {
+      text = `Метки версий взяты из имени файла в ссылке ${cell}: D = ${r.labels.D || '—'}, S = ${r.labels.S || '—'}. ` + text;
+    }
+    note.textContent = 'Предупреждение. ' + text;
+    note.hidden = false;
+  }
+
   // ── Отрисовка ────────────────────────────────────────────────────────────
 
   /**
@@ -204,6 +231,7 @@
   function render() {
     const isBusy = busy();
     renderBook('passport');
+    renderPassportNote();
     renderBook('dataset');
 
     // Формат
@@ -216,8 +244,8 @@
     const r = state.result;
     const kitName = r && r.registry && r.registry.identifier ? r.kitDirName : null;
     $('out-hint').textContent = kitName
-      ? `Будет создан каталог «${kitName}» с файлами: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`
-      : `Каталог комплекта получит имя идентификатора набора из паспорта (станет известно после проверки). Файлы: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`;
+      ? `Каждая выгрузка создаёт новый каталог «${kitName}-<дата и время>» с файлами: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`
+      : `Каждая выгрузка создаёт новый каталог: идентификатор набора из паспорта и дата и время выгрузки. Файлы: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`;
 
     // Параметры
     const p = state.params;
@@ -249,7 +277,7 @@
     if (state.phase === 'errors') return 'Исправьте ошибки в исходной книге или параметрах и повторите проверку.';
     if (state.phase === 'ready' && !state.outDir.trim()) return 'Чтобы сформировать комплект, выберите папку результата.';
     if (state.phase === 'ready') return 'Проверка пройдена. Можно сформировать комплект.';
-    if (state.phase === 'exported') return 'Комплект сформирован. Можно выбрать другую пару книг.';
+    if (state.phase === 'exported') return exportLocked() ? 'Комплект сформирован. Повторная выгрузка станет доступна через 3 секунды.' : 'Комплект сформирован. Повторная выгрузка создаст новый каталог.';
     return '';
   }
 
@@ -300,7 +328,7 @@
       const list = state.exported
         ? state.exported.files.map((f) => `${f.name} — ${f.size} байт`)
         : [r.files.passport, r.files.data, r.files.structure, r.files.report];
-      const title = state.exported ? `Файлы комплекта (${state.exported.dir}):` : `Состав комплекта, формат ${r.format.toUpperCase()} (каталог «${r.kitDirName}»):`;
+      const title = state.exported ? `Файлы комплекта (${state.exported.dir}):` : `Состав комплекта, формат ${r.format.toUpperCase()}:`;
       replace(files, [el('div', { text: title }), el('ul', null, list.map((name) => el('li', { text: name })))]);
       files.hidden = false;
     } else {
@@ -388,8 +416,10 @@
     $('content').scrollTo({ top: $('content').scrollHeight });
   }
 
-  async function doExport(replaceKit) {
-    if (state.phase !== 'ready' || !state.outDir.trim()) return;
+  async function doExport() {
+    if (!canExport() || !state.result) return;
+    exportLockUntil = Date.now() + EXPORT_LOCK_MS;
+    setTimeout(render, EXPORT_LOCK_MS + 50);
     const clock = state.result.clock || {};
     const checked = {
       passportSha256: state.result.sources.passport.sha256,
@@ -404,7 +434,7 @@
     state.stage = 'Подготовка…';
     state.message = null;
     render();
-    const res = await api.exportKit({ job: buildJob(), outDir: state.outDir.trim(), replace: !!replaceKit, checked });
+    const res = await api.exportKit({ job: buildJob(), outDir: state.outDir.trim(), checked });
     state.stage = '';
     state.committing = false;
     if (res.status === 'cancelled') {
@@ -438,19 +468,9 @@
       state.phase = 'ready';
       state.message = { level: 'error', text: `${out.writeError.message} (код ${out.writeError.code}). Комплект не создан, временные файлы удалены.` };
     } else if (out.status === 'conflict') {
+      // Существующие каталоги не заменяются: повторная выгрузка создаст каталог с новым именем.
       state.phase = 'ready';
-      render();
-      const choice = await api.confirmReplace({ dir: out.conflict.dir, reason: out.conflict.reason, replaceable: out.conflict.replaceable });
-      if (choice === 'replace') return doExport(true);
-      if (choice === 'folder') {
-        const dir = await api.chooseFolder(state.outDir);
-        if (dir) {
-          state.outDir = dir;
-          render();
-          return doExport(false);
-        }
-      }
-      state.message = { level: 'warning', text: 'Комплект не записан: в папке результата уже есть каталог с таким именем.' };
+      state.message = { level: 'warning', text: 'Комплект не записан: каталог с таким именем уже существует. Повторите выгрузку — будет создан новый каталог.' };
     }
     render();
   }
@@ -686,7 +706,7 @@
     });
 
     $('btn-check').addEventListener('click', doCheck);
-    $('btn-export').addEventListener('click', () => doExport(false));
+    $('btn-export').addEventListener('click', () => doExport());
     $('btn-cancel').addEventListener('click', doCancel);
 
     $('btn-details').addEventListener('click', openDetails);

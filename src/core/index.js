@@ -321,11 +321,34 @@ function buildCheckReport(result, startedAt) {
   return buildReport({ result, run: { appVersion: APP_VERSION, startedAt: startedAt || new Date(), operation: 'check' } });
 }
 
+/** Отметка времени выгрузки для имени каталога комплекта: ГГГГММДДTЧЧммсс по часам компьютера. */
+function kitStamp(date) {
+  const p = (n, width = 2) => String(n).padStart(width, '0');
+  return `${p(date.getFullYear(), 4)}${p(date.getMonth() + 1)}${p(date.getDate())}T${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
+}
+
+/** Имя каталога, которого ещё нет в папке результата: при совпадении добавляется номер. */
+function freeKitDirName(outDir, name) {
+  if (!outDir) return name;
+  let candidate = name;
+  for (let n = 2; n < 1000; n++) {
+    let exists;
+    try {
+      exists = fs.existsSync(path.join(outDir, candidate));
+    } catch (e) {
+      exists = false;
+    }
+    if (!exists) return candidate;
+    candidate = `${name}-${n}`;
+  }
+  return candidate;
+}
+
 /**
  * Формирование комплекта: повторная проверка источников и запись.
  *
  * @param {object} job
- * @param {object} opts { outDir, replace, checked: { passportSha256, datasetSha256, clockLabel, clockSource, clockServer } }
+ * @param {object} opts { outDir, checked: { passportSha256, datasetSha256, clockLabel, clockSource, clockServer } }
  * @param {object} [hooks] { onStage, isCancelled, onTemp, beforeCommit, fs }
  * @returns {Promise<{status:string, result?:object, dir?:string, files?:object[], conflict?:object, writeError?:object}>}
  */
@@ -377,6 +400,9 @@ async function runExport(job, opts, hooks = {}) {
   ];
   const crypto = require('crypto');
   const listed = kitFiles.map((f) => ({ name: f.name, size: f.data.length, sha256: crypto.createHash('sha256').update(f.data).digest('hex') }));
+  // Комплект всегда записывается в новый каталог: к идентификатору добавляются дата и время
+  // выгрузки с точностью до секунды. Существующие каталоги не заменяются.
+  result.kitDirName = freeKitDirName(opts.outDir || '', `${result.kitDirName}-${kitStamp(startedAt)}`);
   const kitDir = path.join(opts.outDir || '', result.kitDirName);
   const reportText = buildReport({ result, run: { appVersion: APP_VERSION, startedAt, operation: 'export', kitDir }, kitFiles: listed });
   kitFiles.push({ name: result.files.report, data: Buffer.from(reportText, 'utf8') });
@@ -387,7 +413,7 @@ async function runExport(job, opts, hooks = {}) {
       outDir: opts.outDir,
       kitName: result.kitDirName,
       files: kitFiles,
-      replace: !!opts.replace,
+      replace: false,
       fs: hooks.fs,
       hooks: {
         onTemp: hooks.onTemp,

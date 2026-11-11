@@ -264,3 +264,6 @@ td.empty { color: #9aa2b0; font-style: italic; }
   .path-row { flex-wrap: wrap; }
   .field-pair { grid-template-columns: 1fr; }
 }
+
+/* Предупреждение под полем паспорта */
+.passport-note { margin: 0.5rem 0 0; font-size: 0.875rem; }

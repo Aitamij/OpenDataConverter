@@ -5,7 +5,7 @@
  * сверки сборок. Штатная работа пользователя выполняется в графическом интерфейсе.
  *
  *   node src/cli.js check  --passport П.xlsx --dataset Т.xlsx [параметры]
- *   node src/cli.js export --passport П.xlsx --dataset Т.xlsx --out ПАПКА [--replace] [параметры]
+ *   node src/cli.js export --passport П.xlsx --dataset Т.xlsx --out ПАПКА [параметры]
  *
  * Параметры: --format csv|xml|json, --scenario manual|parser, --passport-sheet, --dataset-sheet,
  *   --data-name, --structure-name, --base-url, --passport-url, --standard-url,
@@ -87,7 +87,7 @@ async function main() {
     console.error('Не задана папка результата: --out ПАПКА');
     process.exit(2);
   }
-  const res = await core.runExport(job, { outDir: a.out, replace: !!a.replace });
+  const res = await core.runExport(job, { outDir: a.out });
   if (res.result && !a.json) printSummary(res.result);
   if (a.json) console.log(JSON.stringify(res, null, 2));
   if (res.status === 'written') {
@@ -95,7 +95,7 @@ async function main() {
     for (const f of res.files) console.log(`  ${f.name}  ${f.size} байт  ${f.sha256}`);
     process.exit(0);
   }
-  if (res.status === 'conflict') console.error(`Конфликт имён: ${res.conflict.reason}${res.conflict.replaceable ? ' Для замены укажите --replace.' : ''}`);
+  if (res.status === 'conflict') console.error(`Конфликт имён: ${res.conflict.reason}`);
   if (res.status === 'write-error') console.error(`Ошибка записи ${res.writeError.code}: ${res.writeError.message}`);
   if (res.status === 'invalid') console.error('Комплект не сформирован: обнаружены ошибки.');
   process.exit(1);

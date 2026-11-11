@@ -4,7 +4,8 @@
  *
  * Используются только абсолютные HTTP(S) URL. Путь вида файл.csv/другой-файл.csv
  * ошибочен. Для текущей версии в полях паспорта H, P2 и Q2 вместо ссылки на файл можно
- * указать каталог набора на сайте: имя файла дописывается при конвертировании.
+ * указать каталог набора на сайте — адрес с «/» в конце: имя файла дописывается при
+ * конвертировании. Адрес без «/» в конце всегда считается ссылкой на файл.
  * Ссылка может содержать параметры запроса и не содержать имени файла с расширением
  * (адреса хранилищ вида …/storage?id=…). Эквивалентные Unicode- и ASCII-представления
  * IDN-домена считаются одним адресом.
@@ -98,11 +99,11 @@ function parseBaseUrl(text) {
 
 /**
  * Общий разбор ссылки паспорта или параметров. Виды ссылок:
+ *   dir    — адрес оканчивается на «/»: каталог набора на сайте. Косая черта в конце обязательна;
  *   file   — путь оканчивается именем файла с расширением (…/data-20240315T0000-structure-20230110T0000.csv);
- *   dir    — путь оканчивается на «/» либо последний сегмент не имеет расширения: каталог на сайте;
- *   opaque — адрес с параметрами запроса или фрагментом (…/storage?id=…): ссылка на файл,
- *            имя и формат которого по адресу определить нельзя.
- * Там, где каталог не имеет смысла (исторические версии), вид dir трактуется вызывающим кодом как opaque.
+ *   opaque — любая другая ссылка: с параметрами запроса или фрагментом (…/storage?id=…) либо
+ *            без расширения в конце пути. Это ссылка на файл, имя и формат которого по адресу
+ *            определить нельзя.
  *
  * @returns {{ok:boolean, kind?:string, original:string, href?:string, fileName?:string, ext?:string, base?:string,
  *   problems:{code:string,message:string}[]}}
@@ -140,11 +141,11 @@ function parseLink(text) {
   }
   const result = { ok: true, original, href: url.href, fileName: '', ext: '', problems };
   if (url.search || url.hash || /[?#]/.test(original)) return Object.assign(result, { kind: 'opaque' });
+  // Каталогом считается только адрес с «/» в конце; всё остальное — ссылка на файл.
+  if (original.endsWith('/')) return Object.assign(result, { kind: 'dir', base: original });
   const last = segments.length ? segments[segments.length - 1] : '';
   const dot = last.lastIndexOf('.');
-  if (last === '' || dot <= 0 || dot === last.length - 1) {
-    return Object.assign(result, { kind: 'dir', base: original.endsWith('/') ? original : original + '/' });
-  }
+  if (last === '' || dot <= 0 || dot === last.length - 1) return Object.assign(result, { kind: 'opaque' });
   return Object.assign(result, { kind: 'file', fileName: last, ext: last.slice(dot + 1).toLowerCase() });
 }
 
