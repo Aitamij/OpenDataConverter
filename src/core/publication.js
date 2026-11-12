@@ -30,8 +30,9 @@
  * Метки версий D и S:
  *   1) заданные вручную в параметрах;
  *   2) из версионного имени файла в ссылке на текущую версию (P2, при пустой P2 — H; для S — ещё Q2);
- *   3) для S — последняя опубликованная структура из прошлых версий (если в Q2 нет ссылки на файл);
- *   4) текущее время (сервер времени, при недоступности — системные часы), см. clock.js.
+ *   3) текущее время (сервер времени, при недоступности — системные часы), см. clock.js.
+ * Метка прежней опубликованной структуры сама не подставляется: текущая версия всегда даёт
+ * в meta.csv обе записи — данных и структуры.
  * Даты паспорта (created, modified, valid) берутся только из книги.
  *
  * Прошлые версии: ячейки P3…, Q3… (по одной ссылке, до первой пустой ячейки) и параметр
@@ -423,8 +424,7 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
 
   // ── Метки версий ───────────────────────────────────────────────────────
   // Порядок источников: параметры → версионное имя файла в ссылке на текущую версию данных
-  // (P2, при пустой P2 — H) → для S: версионное имя в Q2, затем последняя опубликованная
-  // структура → текущее время.
+  // (P2, при пустой P2 — H) → для S: версионное имя в Q2 → текущее время.
   const linkLabels = dataSpec && dataSpec.mode === 'versioned' ? { D: dataSpec.key.D, S: dataSpec.key.S } : null;
   const clockLabel = clock && isValidLabel(clock.label) ? clock.label : null;
   const sources = { D: null, S: null };
@@ -456,15 +456,6 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     else diag.add('E412', ruleWhere('Параметры: метка версии данных (D)'), text);
   }
 
-  /** Последняя опубликованная структура (не позднее метки D): из прошлых версий столбца Q и из параметров. */
-  function latestPublishedStructure() {
-    const known = [];
-    for (const q of qItems) if (q.slot === 'history' && q.key) known.push(q.key.S);
-    for (const h of history) if (h.type === 'structure') known.push(h.S);
-    const eligible = known.filter((s) => !D || s <= D).sort();
-    return eligible.length ? eligible[eligible.length - 1] : null;
-  }
-
   let S = (settings.structureLabel || '').trim();
   if (S !== '') {
     if (isValidLabel(S)) {
@@ -482,19 +473,15 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
     sources.S = 'passport';
     plan.labelCells.S = qSpec.item.entry.addr;
   } else {
-    // Ссылка на файл в Q2 без версионного имени означает новую структуру:
-    // метка прежней опубликованной структуры в этом случае не подставляется.
-    const newStructure = !!qSpec && qSpec.mode === 'asis';
-    const published = newStructure ? null : latestPublishedStructure();
-    if (published) {
-      S = published;
-      sources.S = 'published';
-    } else if (clockLabel && (!D || clockLabel <= D)) {
+    // Метка S без явного источника — всегда новая: в meta.csv добавляются обе записи текущей
+    // версии (данные и структура). Метка прежней опубликованной структуры сама не подставляется:
+    // чтобы выпустить данные с прежней структурой, её метку задают в параметрах или версионной ссылкой.
+    if (clockLabel && (!D || clockLabel <= D)) {
       S = clockLabel;
       sources.S = 'clock';
       clockUsed = true;
     } else if (D) {
-      // Метка D раньше текущего времени: первая структура получает ту же метку.
+      // Метка D раньше текущего времени: структура получает ту же метку.
       S = D;
       sources.S = 'data';
     } else {

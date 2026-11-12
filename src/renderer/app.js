@@ -681,7 +681,6 @@
         const source = r.labelSources ? r.labelSources[which] : null;
         if (source === 'manual') return ' (задана в параметрах)';
         if (source === 'passport') return ' (из имени файла в ссылке на открытые данные)';
-        if (source === 'published') return ' (последняя опубликованная структура)';
         if (source === 'data') return ' (совпадает с меткой D)';
         if (source === 'clock') return r.clock && r.clock.source === 'ntp' ? ` (текущее время, сервер ${r.clock.server})` : ' (текущее время, системные часы компьютера)';
         return '';

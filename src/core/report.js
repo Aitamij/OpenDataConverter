@@ -71,7 +71,6 @@ function buildReport({ result, run, kitFiles }) {
     const source = result.labelSources ? result.labelSources[which] : null;
     if (source === 'manual') return ' (задана в параметрах)';
     if (source === 'passport') return ' (из имени файла в ссылке на открытые данные)';
-    if (source === 'published') return ' (последняя опубликованная структура из паспорта)';
     if (source === 'data') return ' (совпадает с меткой D)';
     if (source === 'clock') return ` (текущее время: ${describeClockSource(result.clock)})`;
     return '';

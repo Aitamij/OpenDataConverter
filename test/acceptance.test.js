@@ -329,14 +329,15 @@ test('6. HTML-парсер: текущие записи данных и стру
   assert.deepEqual(fs.readdirSync(out9), []);
 });
 
-test('7. Новая версия данных с прежней структурой и затем с новой структурой', async () => {
+test('7. Новая версия данных с прежней структурой и с новой структурой', async () => {
   const dir = h.tmpDir();
   const oldData = h.BASE + 'data-20240315T0000-structure-20230110T0000.csv';
   const oldStructure = h.BASE + 'structure-20230110T0000.csv';
   const passport = parserPassport(dir, { L2: h.dateCell(2024, 6, 1), H2: null, P2: null, Q2: null, P3: oldData, Q3: oldStructure });
 
-  // Прежняя структура: метка S по умолчанию — последняя опубликованная.
-  const a = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx')));
+  // Прежняя структура: её метка S задаётся явно, запись структуры остаётся одна, с прежней ссылкой.
+  const reuse = { structureLabel: '20230110T0000' };
+  const a = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), reuse));
   assert.equal(a.ok, true, JSON.stringify(a.diagnostics));
   assert.deepEqual(a.labels, { D: '20240601T0000', S: '20230110T0000' });
   assert.equal(a.files.data, 'data-20240601T0000-structure-20230110T0000.csv');
@@ -348,9 +349,11 @@ test('7. Новая версия данных с прежней структур
     ['structure-20230110T0000', oldStructure],
   ], 'сохраняется прежняя ссылка на структуру, история сохраняется');
 
-  // Новая структура: появляется новая метка S.
-  const b = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { structureLabel: '20240601T0000' }));
+  // Метки не заданы: метка прежней структуры не подставляется, в meta.csv добавляются обе записи текущей версии.
+  const b = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx')));
   assert.equal(b.ok, true, JSON.stringify(b.diagnostics));
+  assert.deepEqual(b.labels, { D: '20240601T0000', S: '20240601T0000' });
+  assert.equal(b.labelSources.S, 'clock');
   assert.equal(b.files.structure, 'structure-20240601T0000.csv');
   rows = readCsv(b.artifacts.passport.toString('utf8')).filter((r) => /^(data|structure)-/.test(r[0]));
   assert.deepEqual(rows, [
@@ -386,17 +389,20 @@ test('7. Новая версия данных с прежней структур
   const i = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T0000', structureLabel: '20240701T0000' }));
   assert.ok(h.codes(i).includes('E413'));
   // Повторный выпуск в тот же день: метку задаёт пользователь.
-  const j = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T1530' }));
+  const j = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T1530', ...reuse }));
   assert.equal(j.ok, true, JSON.stringify(j.diagnostics));
   assert.equal(j.files.data, 'data-20240601T1530-structure-20230110T0000.csv');
+  const j2 = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T1530' }));
+  assert.equal(j2.ok, true, JSON.stringify(j2.diagnostics));
+  assert.equal(j2.files.data, 'data-20240601T1530-structure-20240601T0000.csv', 'без метки S структура новая: метка по текущему времени');
 
   // Сверка с файлом прежней структуры: изменение состава полей при прежней метке S.
   const prev = path.join(dir, 'structure-20230110T0000.csv');
   fs.writeFileSync(prev, a.artifacts.structure);
-  const same = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { previousStructurePath: prev }));
+  const same = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { previousStructurePath: prev, ...reuse }));
   assert.equal(same.ok, true, JSON.stringify(same.diagnostics));
   const changed = h.patchBook(h.sample('Таблица-10.xlsx'), path.join(dir, 'changed.xlsx'), { L2: 'Remark' });
-  const k = await core.runCheck(parserJob(passport, changed, { previousStructurePath: prev }));
+  const k = await core.runCheck(parserJob(passport, changed, { previousStructurePath: prev, ...reuse }));
   assert.deepEqual(h.errorCodes(k), ['E423']);
 });
 
@@ -666,18 +672,18 @@ test('прошлые версии в P3 и Q3, остановка на проп�
   assert.deepEqual(h.find(result, 'W224').map(d => d.cell).sort(), ['P5', 'Q5']);
 });
 
-test('прямая ссылка Q2 задаёт новую структуру, а пустая Q2 сохраняет опубликованную', async () => {
+test('текущая версия всегда даёт обе записи: прямая ссылка Q2, пустая Q2 и история в параметрах', async () => {
   const dir = h.tmpDir();
   const prior = h.BASE + 'structure-20230110T0000.csv';
   const current = h.BASE + 'current-schema.csv';
   const dataset = h.sample('Таблица-10.xlsx');
   const withLink = parserPassport(dir, { H2: h.BASE, P2: null, Q2: current, Q3: prior });
-  const withoutLink = parserPassport(dir, { H2: h.BASE, P2: null, Q2: null, Q3: prior }, 'reused.xlsx');
+  const withoutLink = parserPassport(dir, { H2: h.BASE, P2: null, Q2: null, Q3: prior }, 'empty-q2.xlsx');
   const config = { clockLabel: '20261111T1247', baseUrl: '', manual: { dataFileName: 'custom', structureFileName: 'custom' } };
   const fresh = await core.runCheck(parserJob(withLink, dataset, config));
-  const reused = await core.runCheck(parserJob(withoutLink, dataset, config));
+  const auto = await core.runCheck(parserJob(withoutLink, dataset, config));
   assert.equal(fresh.ok, true, JSON.stringify(fresh.diagnostics));
-  assert.equal(reused.ok, true, JSON.stringify(reused.diagnostics));
+  assert.equal(auto.ok, true, JSON.stringify(auto.diagnostics));
   assert.equal(fresh.labels.S, '20261111T1247');
   assert.equal(fresh.labelSources.S, 'clock');
   assert.equal(fresh.files.structure, 'structure-20261111T1247.csv', 'у HTML-парсера фиксированная основа имени');
@@ -686,8 +692,27 @@ test('прямая ссылка Q2 задаёт новую структуру, �
   const meta = Object.fromEntries(readCsv(fresh.artifacts.passport.toString('utf8')));
   assert.equal(meta['structure-20261111T1247'], current);
   assert.equal(meta['structure-20230110T0000'], prior);
-  assert.equal(reused.labels.S, '20230110T0000');
-  assert.equal(reused.labelSources.S, 'published');
+  // Пустая Q2 при опубликованной структуре: метка прежней структуры не подставляется.
+  assert.deepEqual(auto.labels, { D: '20261111T1247', S: '20261111T1247' });
+  assert.equal(auto.labelSources.S, 'clock');
+  const autoMeta = Object.fromEntries(readCsv(auto.artifacts.passport.toString('utf8')));
+  assert.equal(autoMeta['data-20261111T1247-structure-20261111T1247'], h.BASE + 'data-20261111T1247-structure-20261111T1247.csv');
+  assert.equal(autoMeta['structure-20261111T1247'], h.BASE + 'structure-20261111T1247.csv');
+  assert.equal(autoMeta['structure-20230110T0000'], prior);
+
+  // H — каталог, P2 и Q2 пусты, прошлые версии заданы в «Исторических версиях»:
+  // история переносится, обе записи текущей версии добавляются.
+  const priorData = h.BASE + 'data-20230110T0000-structure-20230110T0000.csv';
+  const bare = parserPassport(dir, { H2: h.BASE, P2: null, Q2: null }, 'history-in-params.xlsx');
+  const fromParams = await core.runCheck(parserJob(bare, dataset, { ...config, historyKeys: `data-20230110T0000-structure-20230110T0000,${priorData}\nstructure-20230110T0000,${prior}` }));
+  assert.equal(fromParams.ok, true, JSON.stringify(fromParams.diagnostics));
+  const paramRows = readCsv(fromParams.artifacts.passport.toString('utf8')).filter((r) => /^(data|structure)-/.test(r[0]));
+  assert.deepEqual(paramRows, [
+    ['data-20261111T1247-structure-20261111T1247', h.BASE + 'data-20261111T1247-structure-20261111T1247.csv'],
+    ['data-20230110T0000-structure-20230110T0000', priorData],
+    ['structure-20261111T1247', h.BASE + 'structure-20261111T1247.csv'],
+    ['structure-20230110T0000', prior],
+  ]);
 
   const withBase = await core.runCheck(parserJob(withLink, dataset, { ...config, baseUrl: h.BASE }));
   assert.equal(withBase.ok, true, JSON.stringify(withBase.diagnostics));
