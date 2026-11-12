@@ -10,7 +10,8 @@
  * Параметры: --format csv|xml|json, --scenario manual|parser, --passport-sheet, --dataset-sheet,
  *   --data-name, --structure-name, --base-url, --passport-url, --standard-url,
  *   --data-label, --structure-label, --history-keys "ключ,URL", --text-columns,
- *   --previous-structure ФАЙЛ, --job ФАЙЛ.json, --report ФАЙЛ.txt, --json
+ *   --previous-structure ФАЙЛ, --job ФАЙЛ.json, --report ФАЙЛ.txt, --json,
+ *   --data-url-mode dir|file — как понимать ссылку H без «/» в конце и без расширения (по умолчанию file)
  */
 
 const fs = require('fs');
@@ -55,6 +56,7 @@ function jobFromArgs(a) {
   set(a['history-keys'], (v) => (job.historyKeys = v));
   set(a['text-columns'], (v) => (job.textColumns = v));
   set(a['previous-structure'], (v) => (job.previousStructurePath = v));
+  set(a['data-url-mode'], (v) => (job.dataUrlMode = v));
   return job;
 }
 

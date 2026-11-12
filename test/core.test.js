@@ -21,6 +21,8 @@ const { writeKit, inspectTarget } = require('../src/core/writer');
 const { parseKitFileList, REPORT_SIGNATURE } = require('../src/core/report');
 const h = require('./helpers');
 
+process.env.ODC_NO_NTP = '1';
+
 // ── Значения ───────────────────────────────────────────────────────────────
 
 test('числа: десятичная строка с точкой, без группировки и экспоненты', () => {
@@ -505,4 +507,99 @@ test('отмена до начала записи готового резуль�
     (e) => e.cancelled === true
   );
   assert.deepEqual(fs.readdirSync(out), []);
+});
+
+test('ссылки публикации: только завершающая / отличает каталог, параметры и фрагмент сохраняются', () => {
+  const dir = 'https://example.ru/opendata/';
+  const file = 'https://example.ru/opendata/download';
+  const storage = 'https://example.ru/portal-back/api/v1/storage?id=abc#download';
+  assert.equal(urls.parseLink(dir).kind, 'dir');
+  assert.equal(urls.parseLink(dir + 'data.csv').kind, 'file');
+  assert.equal(urls.parseLink(file).kind, 'opaque');
+  const parsed = urls.parseLink(storage);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.kind, 'opaque');
+  assert.equal(parsed.original, storage);
+  assert.equal(urls.parseLink(dir + 'data.csv/').problems[0].code, 'E403');
+});
+
+test('часы запрашивают четыре сервера NTP и используют первый пригодный ответ', async (t) => {
+  const { EventEmitter } = require('node:events');
+  const dgram = require('node:dgram');
+  const { currentTime, NTP_SERVERS, parseNtpResponse } = require('../src/core/clock');
+  const servers = ['0.ru.pool.ntp.org', '1.ru.pool.ntp.org', '2.ru.pool.ntp.org', '3.ru.pool.ntp.org'];
+  assert.deepEqual(NTP_SERVERS, servers);
+  const wanted = Date.UTC(2026, 10, 11, 7, 47, 35, 500);
+  const response = Buffer.alloc(48);
+  response[0] = 0x24;
+  response[1] = 2;
+  response.writeUInt32BE(Math.floor(wanted / 1000) + 2208988800, 40);
+  response.writeUInt32BE(0x80000000, 44);
+  assert.equal(parseNtpResponse(response).getTime(), wanted);
+  const bad = Buffer.from(response);
+  bad[0] = 0xe4;
+  assert.equal(parseNtpResponse(bad), null);
+  assert.equal(parseNtpResponse(Buffer.alloc(47)), null);
+
+  const disabled = process.env.ODC_NO_NTP;
+  delete process.env.ODC_NO_NTP;
+  t.after(() => { process.env.ODC_NO_NTP = disabled; });
+  const requested = [];
+  let closed = 0;
+  t.mock.method(dgram, 'createSocket', () => {
+    const socket = new EventEmitter();
+    socket.unref = () => {};
+    socket.close = () => { closed++; };
+    socket.send = (packet, offset, length, port, server, callback) => {
+      assert.equal(port, 123);
+      assert.equal(offset, 0);
+      assert.equal(length, 48);
+      assert.equal(packet[0], 0x23);
+      requested.push(server);
+      queueMicrotask(() => {
+        callback(null);
+        if (server === servers[0]) socket.emit('message', bad);
+        if (server === servers[1]) socket.emit('message', response);
+      });
+    };
+    return socket;
+  });
+  const got = await currentTime({ timeoutMs: 100 });
+  assert.deepEqual(requested, servers);
+  assert.deepEqual(got, { date: new Date(wanted), source: 'ntp', server: servers[1] });
+  assert.equal(closed, 4);
+});
+
+test('системные часы используются при недоступности NTP и при ODC_NO_NTP=1', async (t) => {
+  const { EventEmitter } = require('node:events');
+  const dgram = require('node:dgram');
+  const { currentTime, labelFromDate } = require('../src/core/clock');
+  const disabled = process.env.ODC_NO_NTP;
+  delete process.env.ODC_NO_NTP;
+  t.after(() => { process.env.ODC_NO_NTP = disabled; });
+  const create = t.mock.method(dgram, 'createSocket', () => {
+    const socket = new EventEmitter();
+    socket.unref = () => {};
+    socket.close = () => {};
+    socket.send = (_packet, _offset, _length, _port, _host, callback) => {
+      queueMicrotask(() => callback(new Error('сервер недоступен')));
+    };
+    return socket;
+  });
+  const before = Date.now();
+  const fallback = await currentTime({ servers: ['ntp.invalid'], timeoutMs: 100 });
+  assert.equal(fallback.source, 'system');
+  assert.equal(fallback.server, '');
+  assert.ok(fallback.date.getTime() >= before && fallback.date.getTime() <= Date.now());
+  assert.equal(create.mock.callCount(), 1);
+  process.env.ODC_NO_NTP = '1';
+  assert.equal((await currentTime()).source, 'system');
+  assert.equal(create.mock.callCount(), 1, 'при отключённом NTP сокет не открывается');
+  assert.equal(labelFromDate(new Date(2026, 10, 11, 12, 47, 59)), '20261111T1247');
+});
+
+test('1.2.2: при вычислении каталога параметры и фрагмент не влияют на путь', () => {
+  assert.equal(urls.directoryOf('https://example.ru/api/storage?id=https://example.ru/a/b#section/1'), 'https://example.ru/api/');
+  assert.equal(urls.directoryOf('https://example.ru/opendata/szn'), 'https://example.ru/opendata/');
+  assert.equal(urls.directoryOf('https://example.ru?download=1'), 'https://example.ru/');
 });

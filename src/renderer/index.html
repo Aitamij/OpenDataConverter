@@ -206,6 +206,26 @@
   </form>
 </dialog>
 
+<!-- Вид ссылки на открытые данные -->
+<dialog id="dlg-link" aria-labelledby="dlg-link-title">
+  <form method="dialog" novalidate>
+    <header class="dlg-head"><h2 id="dlg-link-title">Ссылка не указывает явно на каталог</h2></header>
+    <div class="dlg-body">
+      <p id="dlg-link-text"></p>
+      <div class="choice-list">
+        <button type="button" class="btn btn-choice" id="link-as-dir">
+          <b>Ссылка ведёт на каталог</b>
+          <span>Ссылка будет скорректирована при конвертации: к ней добавятся «/» и имя файла.</span>
+        </button>
+        <button type="button" class="btn btn-choice" id="link-as-file">
+          <b>Это ссылка на файл</b>
+          <span>Предупреждение: наименование набора данных отличается от эталона в методических рекомендациях. Если не указаны ссылки в P2 и Q2, файл сформируется со стандартным именем, в meta.csv будет указана ваша ссылка. Ссылка на структуру при пустой Q2 сформируется в том же каталоге.</span>
+        </button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
 <!-- Подробнее -->
 <dialog id="dlg-details" class="wide" aria-labelledby="dlg-details-title">
   <header class="dlg-head">

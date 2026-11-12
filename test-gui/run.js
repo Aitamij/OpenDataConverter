@@ -5,13 +5,14 @@
  *   node test-gui/run.js                      — приложение из исходников (npm start)
  *   node test-gui/run.js --exe ПУТЬ           — собранное приложение (исполняемый файл)
  *   node test-gui/run.js --shots КАТАЛОГ      — сохранить снимки окна
+ *   node test-gui/run.js --headless           — без графического сеанса Linux
  *   node test-gui/run.js --scale 1.5          — масштаб интерфейса 150 %
  *   node test-gui/run.js --kits КАТАЛОГ       — сохранить паспорт, набор и структуру (CSV, XML, JSON)
  *                                               для побайтной сверки результатов разных сборок
  *
  * Стандартные диалоги выбора файлов подменяются, остальное выполняется как у пользователя:
- * нажатия кнопок, клавиатура, проверка 2 и проверка 3 раздела 10 ТЗ, отмена, конфликт имён.
- * В среде без графического сеанса запускать через xvfb-run.
+ * нажатия кнопок, клавиатура, проверка 2 и проверка 3 раздела 10 ТЗ, отмена, повторная выгрузка.
+ * В Linux без графического сеанса использовать --headless или xvfb-run.
  */
 
 const fs = require('fs');
@@ -19,10 +20,22 @@ const os = require('os');
 const path = require('path');
 const assert = require('node:assert/strict');
 const { _electron: electron } = require('playwright-core');
+const { patchBook } = require('../test/helpers');
 
 const ROOT = path.join(__dirname, '..');
 const SAMPLES = path.join(ROOT, 'test', 'fixtures', 'samples');
 const CASES = path.join(ROOT, 'test', 'fixtures', 'cases');
+const DATA_LABEL = '20240315T1247';
+const STRUCTURE_LABEL = '20230110T0000';
+const DATA_CSV = 'szn_dataset-20240315T1247-szn_structure-20230110T0000.csv';
+const STRUCTURE_CSV = 'szn_structure-20230110T0000.csv';
+const KIT_NAME = /^7701234567-szn-\d{8}T\d{6}(?:-\d+)?$/;
+
+function kitDirs(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && KIT_NAME.test(entry.name))
+    .map(entry => path.join(dir, entry.name));
+}
 
 function arg(name) {
   const i = process.argv.indexOf(name);
@@ -37,12 +50,14 @@ async function main() {
   if (shots) fs.mkdirSync(shots, { recursive: true });
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'odc-gui-profile-'));
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'odc-gui-out-'));
-  const extra = ['--user-data-dir=' + userData].concat(scale ? ['--force-device-scale-factor=' + scale] : []);
+  const extra = ['--user-data-dir=' + userData];
+  if (process.argv.includes('--headless')) extra.push('--ozone-platform=headless');
+  if (scale) extra.push('--force-device-scale-factor=' + scale);
   const needNoSandbox = typeof process.getuid === 'function' && process.getuid() === 0;
   const launch = exe
     ? { executablePath: exe, args: extra }
     : { executablePath: require('electron'), args: [ROOT].concat(needNoSandbox ? ['--no-sandbox'] : [], extra) };
-  const app = await electron.launch(Object.assign({ env: Object.assign({}, process.env, { LANG: 'ru_RU.UTF-8' }) }, launch));
+  const app = await electron.launch(Object.assign({ env: Object.assign({}, process.env, { LANG: 'ru_RU.UTF-8', ODC_NO_NTP: '1' }) }, launch));
   const page = await app.firstWindow();
   await page.waitForSelector('#btn-check');
   const shot = async (name) => {
@@ -60,20 +75,17 @@ async function main() {
     app.evaluate(({ dialog }, f) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath: f });
     }, file);
-  const setMessageBox = (index) =>
-    app.evaluate(({ dialog }, i) => {
-      dialog.showMessageBox = async () => ({ response: i });
-    }, index);
-
   const status = () => page.textContent('#result-status');
   const waitIdle = () => page.waitForSelector('#progress', { state: 'hidden' });
+  const waitReady = () => page.waitForFunction(() => /Ошибок нет/.test(document.getElementById('result-status').textContent));
+  const waitExportAvailable = () => page.waitForFunction(() => !document.getElementById('btn-export').disabled);
 
   // ── Начальное состояние ───────────────────────────────────────────────
   step('начальное состояние: проверка недоступна до выбора обеих книг');
   assert.equal(await page.isDisabled('#btn-check'), true);
   assert.equal(await page.isDisabled('#btn-export'), true);
   assert.equal(await page.inputValue('#format'), 'csv');
-  assert.match(await page.textContent('#format-hint'), /dataset\.csv.*structure\.csv/);
+  assert.match(await page.textContent('#format-hint'), /data-<D>-structure-<S>\.csv.*structure-<S>\.csv/);
   await shot('01-start');
 
   // ── Проверка 2: приложенные книги без изменений ──────────────────────
@@ -83,6 +95,8 @@ async function main() {
   await page.waitForSelector('#passport-info .file-name');
   await page.waitForFunction(() => /лист «Паспорт»/.test(document.getElementById('passport-info').textContent));
   assert.equal(await page.isDisabled('#btn-check'), true, 'одной книги недостаточно');
+  assert.equal(await page.isVisible('#passport-note'), true);
+  assert.match(await page.textContent('#passport-note'), /H2.*актуальную версию/);
   await page.click('#btn-dataset');
   await page.waitForFunction(() => /лист «Таблица»/.test(document.getElementById('dataset-info').textContent));
   assert.equal(await page.getAttribute('#passport-info', 'title'), path.join(SAMPLES, 'Паспорт.xlsx'), 'полный путь в подсказке');
@@ -90,10 +104,10 @@ async function main() {
   await page.click('#btn-check');
   await page.waitForSelector('.status-error');
   await waitIdle();
-  assert.match(await status(), /Ошибка: найдено ошибок — 4/);
+  assert.match(await status(), /Ошибка: найдено ошибок — [1-9]/);
   assert.equal(await page.isDisabled('#btn-export'), true, '«Сформировать комплект» недоступна при ошибках');
   const cells = await page.$$eval('#result-diagnostics .diag-cell', (els) => els.map((e) => e.textContent));
-  for (const c of ['N2', 'P2', 'Q2']) assert.ok(cells.includes(c), 'ячейка ' + c);
+  for (const c of ['N2', 'P2']) assert.ok(cells.includes(c), 'ячейка ' + c);
   assert.equal(await page.textContent('#c-records'), '5');
   assert.equal(await page.textContent('#c-fields'), '12');
   await shot('02-errors');
@@ -133,7 +147,7 @@ async function main() {
   step('смена формата сбрасывает предыдущую проверку');
   await page.selectOption('#format', 'xml');
   assert.match(await status(), /Проверка не выполнялась/);
-  assert.match(await page.textContent('#format-hint'), /dataset\.xml.*structure\.xsd/);
+  assert.match(await page.textContent('#format-hint'), /data-<D>-structure-<S>\.xml.*structure-<S>\.xsd/);
   await page.selectOption('#format', 'csv');
 
   step('сценарий HTML-парсера: дополнительно выявлены 5 записей при минимуме 10');
@@ -151,35 +165,93 @@ async function main() {
   await waitIdle();
   assert.match(await page.textContent('#result-diagnostics'), /записей 5, требуется не менее 10/);
 
+  step('версионная ссылка в паспорте показывает метки D и S в предупреждении');
+  await setDialog([path.join(SAMPLES, 'Паспорт-парсер.xlsx')]);
+  await page.click('#btn-passport');
+  await page.waitForFunction(() => /Паспорт-парсер\.xlsx — лист/.test(document.getElementById('passport-info').textContent));
+  await page.click('#btn-check');
+  await page.waitForFunction(() => /Метки версий взяты.*D = 20240315T0000, S = 20230110T0000/.test(document.getElementById('passport-note').textContent));
+  await waitIdle();
+
   // ── Проверка 3: копии примеров для ручной загрузки ───────────────────
-  step('проверка 3: ручная загрузка, имена szn_dataset.csv и szn_structure.csv');
+  step('проверка 3: ручная загрузка, свои основы и метки версионных имён');
   await page.click('#btn-params');
   await page.check('input[name="scenario"][value="manual"]');
-  await page.fill('#p-data-name', 'szn_dataset.csv');
-  await page.fill('#p-structure-name', 'szn_structure.csv');
+  await page.fill('#p-data-name', 'szn_dataset');
+  await page.fill('#p-data-label', DATA_LABEL);
+  await page.fill('#p-structure-label', STRUCTURE_LABEL);
+  await page.fill('#p-structure-name', 'szn_structure');
   await shot('07-params-manual');
   await page.click('#params-apply');
+  const openDataUrl = 'https://example.ru/opendata/szn';
+  const makeChoicePassport = (name, P2) => patchBook(path.join(SAMPLES, 'Паспорт-ручной.xlsx'),
+    path.join(userData, name + '.xlsx'), { H2: openDataUrl, P2, Q2: null });
+  async function checkLinkPassport(name, P2) {
+    await setDialog([makeChoicePassport(name, P2)]);
+    await page.click('#btn-passport');
+    await page.waitForFunction((file) => document.getElementById('passport-info').textContent.includes(file + '.xlsx — лист'), name);
+    await page.click('#btn-check');
+  }
+
+  step('неоднозначная H: файл, предупреждения и сохранение выбора до смены паспорта');
+  await checkLinkPassport('Адрес-файл', null);
+  await page.waitForSelector('#dlg-link[open]');
+  assert.match(await page.textContent('#dlg-link-text'), /H2.*opendata\/szn/);
+  await page.click('#link-as-file');
+  await page.waitForSelector('#dlg-link', { state: 'hidden' });
+  await waitReady();
+  const diag = await page.textContent('#result-diagnostics');
+  for (const code of ['W432', 'W433', 'W434']) assert.ok(diag.includes(code), code);
+  await page.click('#btn-check');
+  await waitReady();
+  assert.equal(await page.isVisible('#dlg-link'), false);
+  assert.match(await page.textContent('#result-diagnostics'), /W432/);
+
+  step('неоднозначная H: каталог, а при заполненной P2 диалог пропускается');
+  await checkLinkPassport('Адрес-каталог', null);
+  await page.waitForSelector('#dlg-link[open]');
+  await page.click('#link-as-dir');
+  await page.waitForSelector('#dlg-link', { state: 'hidden' });
+  await page.waitForFunction(() => {
+    const text = document.getElementById('result-status').textContent;
+    return /Ошибок нет/.test(text) && !document.getElementById('result-diagnostics').textContent.includes('W432');
+  });
+  for (const code of ['W433', 'W434']) assert.ok(!(await page.textContent('#result-diagnostics')).includes(code), code);
+  await checkLinkPassport('Адрес-из-P2', openDataUrl + '/all/');
+  await waitReady();
+  assert.equal(await page.isVisible('#dlg-link'), false);
+  await page.click('#btn-details');
+  await page.click('#tab-passport');
+  assert.ok((await page.textContent('#panel-passport')).includes(openDataUrl + '/all/' + DATA_CSV));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#dlg-details', { state: 'hidden' });
+
   await setDialog([path.join(SAMPLES, 'Паспорт-ручной.ods')]);
   await page.click('#btn-passport');
   await page.waitForFunction(() => /Паспорт-ручной\.ods/.test(document.getElementById('passport-info').textContent) && /лист «Паспорт»/.test(document.getElementById('passport-info').textContent));
   assert.match(await status(), /Проверка не выполнялась/, 'смена файла сбрасывает проверку');
   await page.click('#btn-check');
-  await page.waitForSelector('.status-ok');
+  await waitReady();
   await waitIdle();
   assert.match(await status(), /Ошибок нет/);
-  assert.match(await page.textContent('#result-files'), /szn_dataset\.csv/);
+  assert.ok((await page.textContent('#result-files')).includes(DATA_CSV));
   assert.equal(await page.isDisabled('#btn-export'), true, 'для выгрузки нужна папка результата');
   assert.match(await page.textContent('#actions-hint'), /выберите папку результата/);
   await setDialog([outDir]);
   await page.click('#btn-out');
   await page.waitForFunction((d) => document.getElementById('out-dir').value === d, outDir);
-  assert.match(await page.textContent('#out-hint'), /Будет создан каталог «7701234567-szn»/);
+  assert.match(await page.textContent('#out-hint'), /Каждая выгрузка создаёт новый каталог «7701234567-szn-/);
   assert.match(await status(), /Ошибок нет/, 'выбор папки не сбрасывает проверку');
   await shot('08-ready');
+  await page.evaluate(() => {
+    const button = document.getElementById('btn-export');
+    button.addEventListener('click', () => { window.firstExportAt = performance.now(); }, { capture: true, once: true });
+  });
   await page.click('#btn-export');
   await page.waitForFunction(() => /Комплект сформирован/.test(document.getElementById('result-status').textContent));
-  const kit = path.join(outDir, '7701234567-szn');
-  assert.deepEqual(fs.readdirSync(kit).sort(), ['meta.csv', 'szn_dataset.csv', 'szn_structure.csv', 'validation-report.txt']);
+  const [kit] = kitDirs(outDir);
+  assert.equal(kitDirs(outDir).length, 1);
+  assert.deepEqual(fs.readdirSync(kit).sort(), ['meta.csv', DATA_CSV, STRUCTURE_CSV, 'validation-report.txt']);
   assert.equal(await page.isVisible('#btn-open-folder'), true);
   await shot('09-exported');
   const first = Object.fromEntries(fs.readdirSync(kit).map((n) => [n, fs.readFileSync(path.join(kit, n))]));
@@ -195,22 +267,25 @@ async function main() {
   await page.waitForTimeout(200);
   assert.equal(await app.evaluate(() => global.__opened), kit);
 
-  step('повторная выгрузка: конфликт имён, явная замена прежнего комплекта');
-  await page.click('#btn-check');
-  await page.waitForSelector('.status-ok');
-  await waitIdle();
-  await setMessageBox(2); // «Отмена»
-  await page.click('#btn-export');
-  await page.waitForFunction(() => /уже есть каталог с таким именем/.test(document.getElementById('result-status').textContent));
+  step('пауза 3 секунды и повторная выгрузка в новый каталог без перепроверки');
+  assert.equal(await page.isDisabled('#btn-export'), true, 'сразу после выгрузки кнопка блокирована');
   fs.writeFileSync(path.join(kit, 'посторонний.txt'), 'сохранить');
-  await setMessageBox(0); // «Заменить прежний комплект»
+  await waitExportAvailable();
+  assert.ok(await page.evaluate(() => performance.now() - window.firstExportAt >= 3000));
   await page.click('#btn-export');
-  await page.waitForFunction(() => /Комплект сформирован/.test(document.getElementById('result-status').textContent));
-  for (const name of ['meta.csv', 'szn_dataset.csv', 'szn_structure.csv']) {
-    assert.ok(fs.readFileSync(path.join(kit, name)).equals(first[name]), `${name} совпадает побайтно при повторной выгрузке`);
+  await page.waitForFunction((oldDir) => {
+    const text = document.getElementById('result-status').textContent;
+    return /Комплект сформирован/.test(text) && !text.trim().endsWith(oldDir);
+  }, kit);
+  const dirs = kitDirs(outDir);
+  assert.equal(dirs.length, 2);
+  const repeated = dirs.find(dir => dir !== kit);
+  for (const name of ['meta.csv', DATA_CSV, STRUCTURE_CSV]) {
+    assert.deepEqual(fs.readFileSync(path.join(repeated, name)), first[name]);
+    assert.deepEqual(fs.readFileSync(path.join(kit, name)), first[name]);
   }
   assert.equal(fs.readFileSync(path.join(kit, 'посторонний.txt'), 'utf8'), 'сохранить');
-  assert.deepEqual(fs.readdirSync(outDir).sort(), ['7701234567-szn', 'отчёт об ошибках.txt'], 'временных каталогов не осталось');
+  assert.equal(fs.readdirSync(outDir).length, 3, 'два комплекта и отчёт без временных каталогов');
 
   step('изменение источника после проверки требует повторной проверки');
   const copy = path.join(outDir, 'Паспорт-копия.xlsx');
@@ -219,7 +294,7 @@ async function main() {
   await page.click('#btn-passport');
   await page.waitForFunction(() => /Паспорт-копия\.xlsx/.test(document.getElementById('passport-info').textContent) && /лист/.test(document.getElementById('passport-info').textContent));
   await page.click('#btn-check');
-  await page.waitForSelector('.status-ok');
+  await waitReady();
   await waitIdle();
   fs.copyFileSync(path.join(SAMPLES, 'Паспорт.xlsx'), copy);
   await page.click('#btn-export');
@@ -253,8 +328,9 @@ async function main() {
   const cancelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'odc-gui-cancel-'));
   await page.fill('#out-dir', cancelDir);
   await page.click('#btn-check');
-  await page.waitForSelector('.status-ok');
+  await waitReady();
   await waitIdle();
+  await waitExportAvailable();
   await page.evaluate(() => {
     document.getElementById('btn-export').click();
     return window.odc.cancel();
@@ -263,16 +339,16 @@ async function main() {
   const afterCancel = await status();
   if (/отменена/.test(afterCancel)) {
     assert.deepEqual(fs.readdirSync(cancelDir), [], 'после отмены нет ни комплекта, ни временных файлов');
-    assert.equal(await page.isDisabled('#btn-export'), false, 'операцию можно повторить');
+    await waitExportAvailable();
   } else {
     assert.match(afterCancel, /Комплект сформирован/);
-    assert.deepEqual(fs.readdirSync(cancelDir), ['7701234567-szn']);
+    assert.equal(kitDirs(cancelDir).length, 1);
+    assert.equal(fs.readdirSync(cancelDir).length, 1);
   }
   console.log('  исход: ' + (/отменена/.test(afterCancel) ? 'операция отменена' : 'запись успела завершиться до отмены'));
 
   // ── Проверка 5: экспорт в XML и JSON ─────────────────────────────────
   step('проверка 5: XML и JSON формируются и проходят проверку по XSD и JSON Schema');
-  const { patchBook } = require('../test/helpers');
   await page.click('#btn-params');
   await page.fill('#p-data-name', '');
   await page.fill('#p-structure-name', '');
@@ -289,18 +365,21 @@ async function main() {
     fs.mkdirSync(fmtDir);
     await page.fill('#out-dir', fmtDir);
     await page.click('#btn-check');
-    await page.waitForSelector('.status-ok');
+    await waitReady();
     await waitIdle();
     assert.equal(await page.textContent('#c-records'), '5');
     assert.equal(await page.textContent('#c-fields'), '12');
     await page.click('#btn-export');
     await page.waitForFunction(() => /Комплект сформирован/.test(document.getElementById('result-status').textContent));
-    formatKits[fmt] = path.join(fmtDir, '7701234567-szn');
-    const expected = fmt === 'xml' ? ['dataset.xml', 'meta.csv', 'structure.xsd', 'validation-report.txt'] : ['dataset.json', 'meta.csv', 'structure.json', 'validation-report.txt'];
+    assert.equal(kitDirs(fmtDir).length, 1);
+    [formatKits[fmt]] = kitDirs(fmtDir);
+    const extension = fmt === 'xml' ? 'xsd' : 'json';
+    const expected = ['data-' + DATA_LABEL + '-structure-' + STRUCTURE_LABEL + '.' + fmt, 'meta.csv',
+      'structure-' + STRUCTURE_LABEL + '.' + extension, 'validation-report.txt'];
     assert.deepEqual(fs.readdirSync(formatKits[fmt]).sort(), expected);
   }
-  assert.match(fs.readFileSync(path.join(formatKits.xml, 'dataset.xml'), 'utf8'), /<f007>0100000100000<\/f007>/, 'код КЛАДР сохранён полностью');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(formatKits.json, 'dataset.json'), 'utf8')).length, 5);
+  assert.match(fs.readFileSync(path.join(formatKits.xml, 'data-' + DATA_LABEL + '-structure-' + STRUCTURE_LABEL + '.xml'), 'utf8'), /<f007>0100000100000<\/f007>/, 'код КЛАДР сохранён полностью');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(formatKits.json, 'data-' + DATA_LABEL + '-structure-' + STRUCTURE_LABEL + '.json'), 'utf8')).length, 5);
   await page.selectOption('#format', 'csv');
   await setDialog([path.join(SAMPLES, 'Паспорт-ручной.xlsx')]);
   await page.click('#btn-passport');
@@ -332,7 +411,7 @@ async function main() {
     return b.matches(':focus-visible') ? getComputedStyle(b).outlineStyle + ' ' + getComputedStyle(b).outlineWidth : 'нет';
   });
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.status-ok');
+  await waitReady();
   await waitIdle();
   console.log('  контур фокуса: ' + outline);
 

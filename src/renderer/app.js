@@ -37,6 +37,8 @@
     result: null,
     reportText: '',
     exported: null, // { dir, files }
+    // Решение о ссылке H без «/» в конце: { url, mode: 'dir' | 'file' }; действует, пока ссылка не изменилась.
+    dataUrlMode: null,
     message: null, // { level, text } — сообщение поверх состояния (отмена, ошибка записи)
   };
 
@@ -98,6 +100,7 @@
       structureLabel: p.structureLabel,
       historyKeys: p.historyKeys,
       previousStructurePath: p.previousStructurePath,
+      dataUrlMode: state.dataUrlMode ? state.dataUrlMode.mode : '',
     };
   }
 
@@ -132,6 +135,7 @@
     book.fileName = filePath.split(/[\\/]/).pop();
     book.loading = true;
     state[kind] = book;
+    if (kind === 'passport') state.dataUrlMode = null;
     invalidate();
     const info = await api.inspectBook(filePath);
     if (state[kind] !== book) return; // за время чтения выбрана другая книга
@@ -195,10 +199,12 @@
     const r = state.result;
     const field = r && r.preview ? r.preview.passport.find((x) => x.n === 8) : null;
     const cell = field && field.cell ? field.cell : 'H2';
-    let text = `Проверьте ссылку в поле «Гиперссылка (URL) на открытые данные» (${cell}): она должна указывать на актуальную версию набора либо на каталог набора (адрес с «/» в конце), а не на прошлую версию. Если в ссылке версионное имя файла, метки версий и имена файлов берутся из него.`;
+    let text = `Проверьте ссылки на текущую версию: «Гиперссылка (URL) на открытые данные» (${cell}) и строка 2 столбцов версий должны указывать на актуальную версию набора либо на каталог (адрес с «/» в конце), а не на прошлую версию. Если в ссылке версионное имя файла, метки версий и имена файлов берутся из него. Ссылка ${cell} используется, только когда текущая версия не указана в столбце версий данных.`;
+    const cells = (r && r.labelCells) || {};
     const fromLink = r && r.labelSources && (r.labelSources.D === 'passport' || r.labelSources.S === 'passport');
     if (fromLink) {
-      text = `Метки версий взяты из имени файла в ссылке ${cell}: D = ${r.labels.D || '—'}, S = ${r.labels.S || '—'}. ` + text;
+      const where = Array.from(new Set([cells.D, cells.S].filter(Boolean))).join(' и ') || cell;
+      text = `Метки версий взяты из имени файла в ссылке ${where}: D = ${r.labels.D || '—'}, S = ${r.labels.S || '—'}. ` + text;
     }
     note.textContent = 'Предупреждение. ' + text;
     note.hidden = false;
@@ -388,6 +394,36 @@
 
   // ── Проверка и выгрузка ──────────────────────────────────────────────────
 
+  /**
+   * Вопрос о ссылке на открытые данные, которая не указывает явно на каталог.
+   * @returns {Promise<'dir'|'file'>} закрытие окна без выбора означает «файл»
+   */
+  function askLinkKind(choice) {
+    return new Promise((resolve) => {
+      const dlg = $('dlg-link');
+      let answer = 'file';
+      $('dlg-link-text').textContent = `В ячейке ${choice.cell} указана ссылка «${choice.url}». Она не оканчивается на «/» и не содержит имени файла с расширением, поэтому не указывает явно на каталог. Выберите, что это за ссылка.`;
+      const pick = (value) => () => {
+        answer = value;
+        dlg.close();
+      };
+      const asDir = pick('dir');
+      const asFile = pick('file');
+      $('link-as-dir').addEventListener('click', asDir);
+      $('link-as-file').addEventListener('click', asFile);
+      dlg.addEventListener(
+        'close',
+        () => {
+          $('link-as-dir').removeEventListener('click', asDir);
+          $('link-as-file').removeEventListener('click', asFile);
+          resolve(answer);
+        },
+        { once: true }
+      );
+      dlg.showModal();
+    });
+  }
+
   async function doCheck() {
     if (!canCheck()) return;
     state.phase = 'checking';
@@ -403,6 +439,15 @@
       state.result = res.payload.result;
       state.reportText = res.payload.reportText;
       state.phase = state.result.ok ? 'ready' : 'errors';
+      // Ссылка на открытые данные без «/» в конце и без расширения: каталог это или файл, решает пользователь.
+      const choice = state.result.dataUrlChoice;
+      if (choice && (!state.dataUrlMode || state.dataUrlMode.url !== choice.url)) {
+        render();
+        const mode = await askLinkKind(choice);
+        state.dataUrlMode = { url: choice.url, mode };
+        // Проверка выполнялась с прежним решением (по умолчанию — «файл»): при другом выборе повторяется.
+        if (mode !== (choice.mode || 'file')) return doCheck();
+      }
     } else if (res.status === 'cancelled') {
       state.phase = 'idle';
       state.message = { level: 'idle', text: 'Проверка отменена.' };
@@ -671,6 +716,7 @@
     for (const kind of ['passport', 'dataset']) {
       $(kind + '-sheet').addEventListener('change', (e) => {
         state[kind].sheet = e.target.value;
+        if (kind === 'passport') state.dataUrlMode = null;
         invalidate();
       });
     }

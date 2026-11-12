@@ -1,7 +1,7 @@
 {
   "name": "opendata-converter",
   "productName": "OpenDataConverter",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Конвертер открытых данных: книги ODS/XLS/XLSX → паспорт meta.csv, набор и структура в CSV, XML или JSON",
   "license": "MIT",
   "private": true,

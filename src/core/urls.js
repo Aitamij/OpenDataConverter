@@ -105,7 +105,7 @@ function parseBaseUrl(text) {
  *            без расширения в конце пути. Это ссылка на файл, имя и формат которого по адресу
  *            определить нельзя.
  *
- * @returns {{ok:boolean, kind?:string, original:string, href?:string, fileName?:string, ext?:string, base?:string,
+ * @returns {{ok:boolean, kind?:string, original:string, href?:string, fileName?:string, ext?:string, base?:string, lastSegment?:string, hasQuery?:boolean,
  *   problems:{code:string,message:string}[]}}
  */
 function parseLink(text) {
@@ -139,20 +139,25 @@ function parseLink(text) {
       return fail('E403', `в адресе «${clip(original)}» сегмент «${segments[i]}» является именем файла, но за ним следует «${segments.slice(i + 1).join('/') || '/'}»`);
     }
   }
-  const result = { ok: true, original, href: url.href, fileName: '', ext: '', problems };
-  if (url.search || url.hash || /[?#]/.test(original)) return Object.assign(result, { kind: 'opaque' });
+  // lastSegment — последняя часть пути (для ссылок без расширения служит именем файла);
+  // hasQuery — в адресе есть параметры запроса или фрагмент.
+  const last = segments.length ? segments[segments.length - 1] : '';
+  const hasQuery = !!(url.search || url.hash || /[?#]/.test(original));
+  const result = { ok: true, original, href: url.href, fileName: '', ext: '', lastSegment: last, hasQuery, problems };
+  if (hasQuery) return Object.assign(result, { kind: 'opaque' });
   // Каталогом считается только адрес с «/» в конце; всё остальное — ссылка на файл.
   if (original.endsWith('/')) return Object.assign(result, { kind: 'dir', base: original });
-  const last = segments.length ? segments[segments.length - 1] : '';
   const dot = last.lastIndexOf('.');
   if (last === '' || dot <= 0 || dot === last.length - 1) return Object.assign(result, { kind: 'opaque' });
   return Object.assign(result, { kind: 'file', fileName: last, ext: last.slice(dot + 1).toLowerCase() });
 }
 
-/** Каталог прямой ссылки: адрес до имени файла включительно с «/». */
+/** Каталог ссылки: адрес без параметров запроса и фрагмента до последней «/» включительно. */
 function directoryOf(url) {
-  const text = String(url);
-  return text.slice(0, text.lastIndexOf('/') + 1);
+  const text = String(url).split(/[?#]/)[0];
+  const dir = text.slice(0, text.lastIndexOf('/') + 1);
+  // Адрес без пути («https://example.ru»): каталогом считается корень сайта.
+  return /^[a-z][a-z0-9+.-]*:\/\/$/i.test(dir) ? `${text}/` : dir;
 }
 
 /**

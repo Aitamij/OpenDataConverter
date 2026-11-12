@@ -52,6 +52,8 @@ function normalizeJob(job) {
     structureLabel: str(j.structureLabel).trim(),
     historyKeys: str(j.historyKeys).replace(/\r\n?/g, '\n'),
     previousStructurePath: str(j.previousStructurePath).trim(),
+    // Решение пользователя о ссылке H без «/» в конце и без расширения: 'dir' — каталог, 'file' — файл.
+    dataUrlMode: j.dataUrlMode === 'dir' || j.dataUrlMode === 'file' ? j.dataUrlMode : '',
     // Текущее время, уже полученное при проверке: выгрузка использует те же метки версий.
     clockLabel: isValidLabel(str(j.clockLabel)) ? str(j.clockLabel) : '',
     clockSource: j.clockSource === 'ntp' ? 'ntp' : 'system',
@@ -232,6 +234,8 @@ async function runCheck(job, hooks = {}) {
     kitDirName: plan ? plan.kitDirName : 'opendata-kit',
     labels: plan ? plan.labels : { D: null, S: null },
     labelSources: plan ? plan.labelSources : { D: null, S: null },
+    labelCells: plan ? plan.labelCells : { D: '', S: '' },
+    dataUrlChoice: plan ? plan.dataUrlChoice : null,
     baseNames: plan ? plan.baseNames : DEFAULT_BASE_NAMES,
     clock: plan ? plan.clock : null,
     notes: plan ? plan.notes : [],

@@ -267,3 +267,10 @@ td.empty { color: #9aa2b0; font-style: italic; }
 
 /* Предупреждение под полем паспорта */
 .passport-note { margin: 0.5rem 0 0; font-size: 0.875rem; }
+
+/* Выбор вида ссылки */
+.choice-list { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.75rem; }
+.btn-choice { display: block; width: 100%; height: auto; padding: 0.625rem 0.875rem; text-align: left; white-space: normal; line-height: 1.4; }
+.btn-choice b { display: block; margin-bottom: 0.2rem; }
+.btn-choice span { display: block; font-weight: 400; color: var(--muted); }
+#dlg-link-text { overflow-wrap: anywhere; }
