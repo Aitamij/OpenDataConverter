@@ -81,11 +81,18 @@ async function main() {
   const waitExportAvailable = () => page.waitForFunction(() => !document.getElementById('btn-export').disabled);
 
   // ── Начальное состояние ───────────────────────────────────────────────
-  step('начальное состояние: проверка недоступна до выбора обеих книг');
+  step('начальное состояние: набор данных — шаг 1, паспорт — шаг 2, формат недоступен без паспорта');
   assert.equal(await page.isDisabled('#btn-check'), true);
   assert.equal(await page.isDisabled('#btn-export'), true);
   assert.equal(await page.inputValue('#format'), 'csv');
-  assert.match(await page.textContent('#format-hint'), /data-<D>-structure-<S>\.csv.*structure-<S>\.csv/);
+  assert.deepEqual(
+    await page.$$eval('main .step', (steps) => steps.slice(0, 3).map((x) => x.querySelector('.step-num').textContent + ' ' + x.querySelector('h2').textContent)),
+    ['1 Набор данных', '2 Паспорт', '3 Формат набора']
+  );
+  assert.equal(await page.isDisabled('#format'), true, 'формат выбирается только с паспортом');
+  assert.match(await page.textContent('#format-hint'), /Доступен после выбора паспорта.*data-<D>-structure-<S> \(\.csv, \.xml, \.json\).*structure-<S> \(\.csv, \.xsd, \.json\)/);
+  assert.equal(await page.isVisible('#passport-hint'), true);
+  assert.equal(await page.isVisible('#btn-passport-clear'), false);
   await shot('01-start');
 
   // ── Проверка 2: приложенные книги без изменений ──────────────────────
@@ -94,7 +101,10 @@ async function main() {
   await page.click('#btn-passport');
   await page.waitForSelector('#passport-info .file-name');
   await page.waitForFunction(() => /лист «Паспорт»/.test(document.getElementById('passport-info').textContent));
-  assert.equal(await page.isDisabled('#btn-check'), true, 'одной книги недостаточно');
+  assert.equal(await page.isDisabled('#btn-check'), true, 'одного паспорта недостаточно');
+  assert.equal(await page.isDisabled('#format'), false, 'с паспортом формат доступен');
+  assert.match(await page.textContent('#format-hint'), /data-<D>-structure-<S>\.csv.*structure-<S>\.csv/);
+  assert.equal(await page.isVisible('#btn-passport-clear'), true);
   assert.equal(await page.isVisible('#passport-note'), true);
   assert.match(await page.textContent('#passport-note'), /H2.*актуальную версию/);
   await page.click('#btn-dataset');
@@ -397,13 +407,13 @@ async function main() {
   }
 
   step('основной сценарий с клавиатуры: Tab и Enter, видимый фокус');
-  await page.focus('#btn-passport');
+  await page.focus('#btn-dataset');
   const order = [];
   for (let i = 0; i < 9; i++) {
     order.push(await page.evaluate(() => document.activeElement.id));
     await page.keyboard.press('Tab');
   }
-  assert.deepEqual(order.slice(0, 5), ['btn-passport', 'btn-dataset', 'format', 'out-dir', 'btn-out'], 'порядок обхода соответствует порядку работы');
+  assert.deepEqual(order.slice(0, 6), ['btn-dataset', 'btn-passport', 'btn-passport-clear', 'format', 'out-dir', 'btn-out'], 'порядок обхода соответствует порядку работы');
   assert.ok(order.includes('btn-params'));
   await page.focus('#btn-check');
   const outline = await page.evaluate(() => {
@@ -421,6 +431,83 @@ async function main() {
   const saved = JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8'));
   assert.equal(saved.format, 'json');
   assert.ok(!JSON.stringify(saved).includes('Паспорт'), 'пути источников в настройках не сохраняются');
+
+  step('без паспорта: недоступны формат и параметры паспорта, формируются шесть файлов набора и структуры');
+  const publicationFields = {
+    'p-base-url': 'https://example.ru/opendata/',
+    'p-passport-url': 'https://example.ru/passports/meta.csv',
+    'p-standard-url': 'https://example.ru/method.pdf',
+    'p-history': 'structure-20230110T0000,https://example.ru/old/structure-20230110T0000.csv',
+    'p-prev-structure': path.join(userData, 'previous.csv'),
+  };
+  await page.click('#btn-params');
+  await page.check('input[name="scenario"][value="parser"]');
+  for (const [id, value] of Object.entries(publicationFields)) await page.fill('#' + id, value);
+  await page.click('#params-apply');
+  await page.click('#btn-passport-clear');
+  assert.match(await status(), /Проверка не выполнялась/);
+  assert.equal(await page.isDisabled('#format'), true);
+  assert.equal(await page.isVisible('#passport-note'), false);
+  assert.equal(await page.isDisabled('#btn-check'), false, 'набора данных достаточно');
+  assert.equal(await page.textContent('#btn-export'), 'Сформировать файлы');
+  await page.click('#btn-params');
+  await page.waitForSelector('#dlg-params[open]');
+  assert.equal(await page.isVisible('#params-mode-note'), true);
+  for (const id of [...Object.keys(publicationFields), 'p-prev-structure-btn']) assert.equal(await page.isDisabled('#' + id), true, id + ' недоступен без паспорта');
+  assert.equal(await page.$$eval('input[name="scenario"]', (radios) => radios.every((r) => r.matches(':disabled'))), true, 'сценарий недоступен без паспорта');
+  for (const id of ['p-data-name', 'p-structure-name', 'p-data-label', 'p-structure-label', 'p-text-columns']) {
+    assert.equal(await page.isVisible('#' + id), true, id + ' показан');
+    assert.equal(await page.isDisabled('#' + id), false, id + ' доступен без паспорта');
+  }
+  await shot('12-params-no-passport');
+  await page.fill('#p-data-name', 'services');
+  await page.fill('#p-structure-name', 'columns');
+  await page.click('#params-apply');
+  await page.waitForSelector('#dlg-params', { state: 'hidden' });
+  await page.click('#btn-check');
+  await waitReady();
+  await waitIdle();
+  assert.match(await status(), /Файлы набора и структуры готовы к формированию/);
+  assert.equal(await page.$$eval('#result-files li', (items) => items.length), 7, 'шесть файлов и отчёт');
+  const dataOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'odc-gui-data-'));
+  await page.fill('#out-dir', dataOnlyDir);
+  await waitExportAvailable();
+  await page.click('#btn-export');
+  await page.waitForFunction(() => /Файлы набора и структуры сформированы/.test(document.getElementById('result-status').textContent));
+  await waitIdle();
+  await shot('13-no-passport-exported');
+  const dataOnlyKits = fs.readdirSync(dataOnlyDir);
+  assert.equal(dataOnlyKits.length, 1);
+  const dataOnlyFiles = fs.readdirSync(path.join(dataOnlyDir, dataOnlyKits[0])).sort();
+  assert.equal(dataOnlyFiles.length, 7, dataOnlyFiles.join(', '));
+  assert.ok(!dataOnlyFiles.includes('meta.csv'), 'паспорт без книги паспорта не формируется');
+  assert.ok(dataOnlyFiles.includes('validation-report.txt'));
+  assert.match(dataOnlyKits[0], /^services-\d{8}T\d{6}$/);
+  assert.deepEqual(dataOnlyFiles, [
+    ...['csv', 'xml', 'json'].map(ext => `services-${DATA_LABEL}-columns-${STRUCTURE_LABEL}.${ext}`),
+    ...['csv', 'xsd', 'json'].map(ext => `columns-${STRUCTURE_LABEL}.${ext}`),
+    'validation-report.txt',
+  ].sort());
+  fs.rmSync(dataOnlyDir, { recursive: true, force: true });
+
+  step('после возврата паспорта восстанавливаются формат и параметры публикации, проверка сбрасывается');
+  await setDialog([path.join(SAMPLES, 'Паспорт-парсер.xlsx')]);
+  await page.click('#btn-passport');
+  await page.waitForFunction(() => /Паспорт-парсер\.xlsx — лист/.test(document.getElementById('passport-info').textContent));
+  assert.match(await status(), /Проверка не выполнялась/);
+  assert.equal(await page.isDisabled('#btn-export'), true);
+  assert.equal(await page.textContent('#btn-export'), 'Сформировать комплект');
+  assert.equal(await page.isDisabled('#format'), false);
+  assert.equal(await page.inputValue('#format'), 'json');
+  await page.click('#btn-params');
+  assert.equal(await page.isChecked('input[name="scenario"][value="parser"]'), true);
+  for (const [id, value] of Object.entries(publicationFields)) {
+    assert.equal(await page.isVisible('#' + id), true, id);
+    assert.equal(await page.isDisabled('#' + id), false, id);
+    assert.equal(await page.inputValue('#' + id), value, id);
+  }
+  await page.click('#params-cancel');
+  await page.waitForSelector('#dlg-params', { state: 'hidden' });
 
   step('окно изменяет размер: действия остаются доступны, содержимое прокручивается');
   const win = await app.browserWindow(page);

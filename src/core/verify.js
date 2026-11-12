@@ -156,14 +156,15 @@ async function validateXmlByXsd(xmlText, xsdText, names) {
  * @param {object} p
  * @param {'csv'|'xml'|'json'} p.format
  * @param {object} p.dataset  { headers, descriptions, rows, ncols }
- * @param {string[][]} p.metaRows ожидаемые строки паспорта
+ * @param {string[][]|null} p.metaRows ожидаемые строки паспорта; null — паспорт не формируется и не проверяется
  * @param {{passport:Buffer, data:Buffer, structure:Buffer}} p.buffers
  * @param {{passport:string, data:string, structure:string}} p.names
  * @param {(message:string, code?:string)=>void} p.fail сообщение об ошибке контрольной проверки
  */
 async function verifyArtifacts({ format, dataset, metaRows, buffers, names, fail }) {
   const texts = {};
-  for (const role of ['passport', 'data', 'structure']) {
+  const withPassport = !!metaRows;
+  for (const role of withPassport ? ['passport', 'data', 'structure'] : ['data', 'structure']) {
     try {
       texts[role] = decodeUtf8(buffers[role]);
     } catch (e) {
@@ -178,14 +179,16 @@ async function verifyArtifacts({ format, dataset, metaRows, buffers, names, fail
   };
 
   // Паспорт.
-  try {
-    const rows = readCsv(texts.passport);
-    if (compareTable(rows, metaRows, names.passport, failed)) {
-      const keys = rows.slice(1).map((r) => r[0]);
-      if (new Set(keys).size !== keys.length) failed(`${names.passport}: ключи паспорта повторяются`);
+  if (withPassport) {
+    try {
+      const rows = readCsv(texts.passport);
+      if (compareTable(rows, metaRows, names.passport, failed)) {
+        const keys = rows.slice(1).map((r) => r[0]);
+        if (new Set(keys).size !== keys.length) failed(`${names.passport}: ключи паспорта повторяются`);
+      }
+    } catch (e) {
+      failed(`${names.passport}: ошибка синтаксиса CSV (${e.message})`);
     }
-  } catch (e) {
-    failed(`${names.passport}: ошибка синтаксиса CSV (${e.message})`);
   }
 
   const ids = fieldIds(dataset.ncols);

@@ -10,7 +10,7 @@ const { Diagnostics } = require('./diagnostics');
 const { openWorkbook, suitableSheets, fileSha256, BookError, SUPPORTED_EXT } = require('./workbook');
 const { PASSPORT_FIELDS, readPassportSheet, validatePassport } = require('./passport');
 const { readDatasetSheet } = require('./dataset');
-const { planPublication, needsClock, isValidLabel, templateFileNames, STRUCTURE_EXT_OF, DEFAULT_BASE_NAMES, PASSPORT_FILE, REPORT_FILE } = require('./publication');
+const { planPublication, planDataFiles, needsClock, isValidLabel, templateFileNames, STRUCTURE_EXT_OF, DEFAULT_BASE_NAMES, PASSPORT_FILE, REPORT_FILE } = require('./publication');
 const { currentTime, labelFromDate } = require('./clock');
 const serialize = require('./serialize');
 const { verifyArtifacts } = require('./verify');
@@ -25,6 +25,22 @@ const PREVIEW_ROWS = 20;
 const MIN_RECORDS = { manual: 2, parser: 10 };
 const MIN_FIELDS = 2;
 const DEFAULT_TEXT_COLUMNS = 'КЛАДР';
+/** Режимы работы: комплект с паспортом либо только файлы набора и структуры (паспорт не выбран). */
+const MODE_KIT = 'kit';
+const MODE_DATA = 'data';
+const MODE_TITLE = { [MODE_KIT]: 'комплект с паспортом', [MODE_DATA]: 'только набор и структура, паспорт не выбран' };
+
+/** Режим задания: без книги паспорта формируются только файлы набора и структуры. */
+function jobMode(settings) {
+  return settings.passport.path === '' ? MODE_DATA : MODE_KIT;
+}
+
+/** Тексты файла набора и файла структуры в заданном формате. */
+function serializeDataset(dataset, format) {
+  if (format === 'csv') return { data: serialize.datasetCsv(dataset), structure: serialize.structureCsv(dataset) };
+  if (format === 'xml') return { data: serialize.datasetXml(dataset), structure: serialize.structureXsd(dataset) };
+  return { data: serialize.datasetJson(dataset), structure: serialize.structureJsonSchema(dataset) };
+}
 
 class CancelledError extends Error {
   constructor() {
@@ -118,6 +134,9 @@ function loadSource(source, title, diag) {
 /**
  * Проверка задания без записи комплекта.
  *
+ * Если книга паспорта не выбрана (пустой путь), проверяется только набор данных, а результат —
+ * файлы набора и структуры во всех форматах без meta.csv (см. runDataCheck).
+ *
  * @param {object} job    параметры задания (см. normalizeJob)
  * @param {object} [hooks] { onStage(text), isCancelled(), currentTime() }
  *   currentTime — необязательная замена источника времени: () => Promise<{ date, source, server }>
@@ -130,6 +149,7 @@ async function runCheck(job, hooks = {}) {
     if (hooks.isCancelled && hooks.isCancelled()) throw new CancelledError();
     if (hooks.onStage) hooks.onStage(text);
   };
+  if (jobMode(settings) === MODE_DATA) return runDataCheck(settings, diag, stage, hooks);
   const format = settings.format;
 
   stage('Чтение книги паспорта');
@@ -183,17 +203,9 @@ async function runCheck(job, hooks = {}) {
   let structureText = null;
   if (dataset) {
     stage('Формирование файлов набора и структуры');
-    let dataText;
-    if (format === 'csv') {
-      dataText = serialize.datasetCsv(dataset);
-      structureText = serialize.structureCsv(dataset);
-    } else if (format === 'xml') {
-      dataText = serialize.datasetXml(dataset);
-      structureText = serialize.structureXsd(dataset);
-    } else {
-      dataText = serialize.datasetJson(dataset);
-      structureText = serialize.structureJsonSchema(dataset);
-    }
+    const texts = serializeDataset(dataset, format);
+    const dataText = texts.data;
+    structureText = texts.structure;
     checkPreviousStructure(settings, plan, structureText, diag);
     if (plan && !diag.hasErrors() && fileNames.data && fileNames.structure) {
       const rows = serialize.metaRows(meta, plan.versionRows);
@@ -219,8 +231,11 @@ async function runCheck(job, hooks = {}) {
   const result = {
     ok: !diag.hasErrors() && artifacts !== null,
     appVersion: APP_VERSION,
+    mode: MODE_KIT,
+    modeTitle: MODE_TITLE[MODE_KIT],
     settings,
     format,
+    formats: [format],
     scenario: settings.scenario,
     scenarioTitle: SCENARIO_TITLE[settings.scenario],
     counts: {
@@ -231,6 +246,11 @@ async function runCheck(job, hooks = {}) {
     },
     diagnostics: diag.toList(),
     files: fileNames,
+    outputs: [
+      { role: 'passport', format: 'csv', name: fileNames.passport },
+      { role: 'data', format, name: fileNames.data },
+      { role: 'structure', format, name: fileNames.structure },
+    ].filter((o) => o.name),
     kitDirName: plan ? plan.kitDirName : 'opendata-kit',
     labels: plan ? plan.labels : { D: null, S: null },
     labelSources: plan ? plan.labelSources : { D: null, S: null },
@@ -250,6 +270,120 @@ async function runCheck(job, hooks = {}) {
       dataset: { path: dSrc.path, fileName: dSrc.fileName, sheet: dSrc.sheet, kind: dSrc.kind, sha256: dSrc.sha256 },
     },
     preview: buildPreview(passport, meta, plan, dataset),
+  };
+  Object.defineProperty(result, 'artifacts', { value: artifacts, enumerable: false });
+  return result;
+}
+
+/**
+ * Проверка без паспорта: файлы набора и структуры во всех форматах.
+ *
+ * Действуют только параметры набора: основы имён файлов, метки версий и текстовые столбцы.
+ * Сценарий, адреса публикации, версия методических рекомендаций, исторические версии и файл
+ * прежней структуры относятся к паспорту и не используются. Минимум записей — как при ручной загрузке.
+ *
+ * @returns {Promise<object>} результат; artifacts — { csv|xml|json: { data: Buffer, structure: Buffer } }
+ */
+async function runDataCheck(jobSettings, diag, stage, hooks) {
+  const settings = Object.assign({}, jobSettings, { scenario: 'manual' });
+  const formats = FORMATS.slice();
+
+  stage('Чтение книги набора данных');
+  const dSrc = loadSource(settings.dataset, 'Набор данных', diag);
+
+  let clock = null;
+  if (settings.clockLabel) {
+    clock = { label: settings.clockLabel, source: settings.clockSource, server: settings.clockServer };
+  } else if (settings.dataLabel === '' || settings.structureLabel === '') {
+    stage('Получение текущего времени');
+    const now = await (hooks.currentTime || currentTime)();
+    clock = { label: labelFromDate(now.date), source: now.source === 'ntp' ? 'ntp' : 'system', server: now.server || '' };
+  }
+  const plan = planDataFiles({ settings, clock, diag, formats });
+
+  let dataset = null;
+  const dCtx = { diag, book: dSrc.fileName, sheet: dSrc.sheet };
+  if (dSrc.model) {
+    stage('Проверка набора данных');
+    dataset = readDatasetSheet(dSrc.model, dCtx, { textColumns: settings.textColumns });
+    if (dataset) {
+      const minRecords = MIN_RECORDS.manual;
+      if (dataset.rows.length < minRecords) {
+        diag.add('E307', { book: dSrc.fileName, sheet: dSrc.sheet, rule: `минимум записей: ${minRecords}` }, `записей ${dataset.rows.length}, требуется не менее ${minRecords} (правило конвертера на основе § 6.2.3 методических рекомендаций)`);
+      }
+      if (dataset.ncols < MIN_FIELDS) {
+        diag.add('E308', { book: dSrc.fileName, sheet: dSrc.sheet, rule: `минимум полей: ${MIN_FIELDS}` }, `полей ${dataset.ncols}`);
+      }
+      checkXmlCharacters(dataset, dCtx); // файл XML формируется всегда
+    }
+  }
+
+  const outputs = [];
+  for (const format of formats) {
+    const names = plan.fileNames[format];
+    if (!names) continue;
+    outputs.push({ role: 'data', format, name: names.data });
+    outputs.push({ role: 'structure', format, name: names.structure });
+  }
+
+  let artifacts = null;
+  if (dataset && !diag.hasErrors() && outputs.length === formats.length * 2) {
+    stage('Формирование файлов набора и структуры');
+    const built = {};
+    let ok = true;
+    for (const format of formats) {
+      const texts = serializeDataset(dataset, format);
+      const buffers = { data: Buffer.from(texts.data, 'utf8'), structure: Buffer.from(texts.structure, 'utf8') };
+      stage(`Контрольное чтение сформированных файлов: ${format.toUpperCase()}`);
+      const verified = await verifyArtifacts({
+        format,
+        dataset,
+        metaRows: null,
+        buffers,
+        names: plan.fileNames[format],
+        fail: (message, code) => diag.add(code || 'E510', { rule: 'контрольная проверка файлов' }, message),
+      });
+      ok = ok && verified;
+      built[format] = buffers;
+    }
+    if (ok && !diag.hasErrors()) artifacts = built;
+  }
+  if (hooks.isCancelled && hooks.isCancelled()) throw new CancelledError();
+
+  const result = {
+    ok: !diag.hasErrors() && artifacts !== null,
+    appVersion: APP_VERSION,
+    mode: MODE_DATA,
+    modeTitle: MODE_TITLE[MODE_DATA],
+    settings,
+    format: '',
+    formats,
+    scenario: '',
+    scenarioTitle: '',
+    counts: {
+      errors: diag.errors,
+      warnings: diag.warnings,
+      records: dataset ? dataset.rows.length : null,
+      fields: dataset ? dataset.ncols : null,
+    },
+    diagnostics: diag.toList(),
+    files: { passport: null, data: null, structure: null, report: REPORT_FILE },
+    outputs,
+    // Каталог результата называется по основе имени файла набора.
+    kitDirName: (plan.baseNames && plan.baseNames.data) || DEFAULT_BASE_NAMES.data,
+    labels: plan.labels,
+    labelSources: plan.labelSources,
+    labelCells: { D: '', S: '' },
+    dataUrlChoice: null,
+    baseNames: plan.baseNames || DEFAULT_BASE_NAMES,
+    clock: plan.clock,
+    notes: plan.notes,
+    registry: { identifier: '', title: '', url: '', format: '' },
+    sources: {
+      passport: null,
+      dataset: { path: dSrc.path, fileName: dSrc.fileName, sheet: dSrc.sheet, kind: dSrc.kind, sha256: dSrc.sha256 },
+    },
+    preview: buildPreview(null, {}, null, dataset),
   };
   Object.defineProperty(result, 'artifacts', { value: artifacts, enumerable: false });
   return result;
@@ -368,10 +502,9 @@ async function runExport(job, opts, hooks = {}) {
   if (opts.checked) {
     stage('Сверка источников с проверенной версией');
     const changed = [];
-    for (const [title, src, expected] of [
-      ['паспорта', settings.passport, opts.checked.passportSha256],
-      ['набора данных', settings.dataset, opts.checked.datasetSha256],
-    ]) {
+    const sources = [['набора данных', settings.dataset, opts.checked.datasetSha256]];
+    if (jobMode(settings) === MODE_KIT) sources.unshift(['паспорта', settings.passport, opts.checked.passportSha256]);
+    for (const [title, src, expected] of sources) {
       let actual = null;
       try {
         actual = fileSha256(src.path);
@@ -397,15 +530,19 @@ async function runExport(job, opts, hooks = {}) {
   if (!result.ok) return { status: 'invalid', result };
 
   const a = result.artifacts;
-  const kitFiles = [
-    { name: result.files.passport, data: a.passport },
-    { name: result.files.data, data: a.data },
-    { name: result.files.structure, data: a.structure },
-  ];
+  // Без паспорта записываются файлы набора и структуры всех форматов, с паспортом — комплект.
+  const kitFiles = result.mode === MODE_DATA
+    ? result.outputs.map((o) => ({ name: o.name, data: a[o.format][o.role] }))
+    : [
+      { name: result.files.passport, data: a.passport },
+      { name: result.files.data, data: a.data },
+      { name: result.files.structure, data: a.structure },
+    ];
   const crypto = require('crypto');
   const listed = kitFiles.map((f) => ({ name: f.name, size: f.data.length, sha256: crypto.createHash('sha256').update(f.data).digest('hex') }));
-  // Комплект всегда записывается в новый каталог: к идентификатору добавляются дата и время
-  // выгрузки с точностью до секунды. Существующие каталоги не заменяются.
+  // Результат всегда записывается в новый каталог: к идентификатору набора (без паспорта —
+  // к основе имени файла набора) добавляются дата и время выгрузки с точностью до секунды.
+  // Существующие каталоги не заменяются.
   result.kitDirName = freeKitDirName(opts.outDir || '', `${result.kitDirName}-${kitStamp(startedAt)}`);
   const kitDir = path.join(opts.outDir || '', result.kitDirName);
   const reportText = buildReport({ result, run: { appVersion: APP_VERSION, startedAt, operation: 'export', kitDir }, kitFiles: listed });
@@ -447,6 +584,8 @@ module.exports = {
   STRUCTURE_EXT_OF,
   DEFAULT_TEXT_COLUMNS,
   MIN_RECORDS,
+  MODE_KIT,
+  MODE_DATA,
   PREVIEW_ROWS,
   normalizeJob,
   inspectBook,

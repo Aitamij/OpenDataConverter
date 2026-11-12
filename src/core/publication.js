@@ -706,8 +706,90 @@ function planPublication({ passport, meta, dates, settings, format, ctx, clock }
   return plan;
 }
 
+/**
+ * План формирования файлов набора и структуры без паспорта.
+ *
+ * Паспорт не выбран: meta.csv не формируется, ссылки и прошлые версии не используются.
+ * Файлы набора и структуры выпускаются сразу во всех форматах под именами по общему шаблону.
+ * Метки версий: заданные в параметрах, иначе текущее время; основы имён — из параметров.
+ *
+ * @param {object} p { settings, clock, diag, formats }
+ * @returns {object} { labels, labelSources, baseNames, fileNames: {csv,xml,json → {data, structure}}, clock, notes }
+ */
+function planDataFiles({ settings, clock, diag, formats }) {
+  const ruleWhere = (rule) => ({ rule });
+  const clockLabel = clock && isValidLabel(clock.label) ? clock.label : null;
+  const sources = { D: null, S: null };
+  let clockUsed = false;
+
+  let D = (settings.dataLabel || '').trim();
+  if (D !== '') {
+    if (isValidLabel(D)) {
+      sources.D = 'manual';
+    } else {
+      diag.add('E411', ruleWhere('Параметры: метка версии данных (D)'), `«${clip(D)}»`);
+      D = null;
+    }
+  } else if (clockLabel) {
+    D = clockLabel;
+    sources.D = 'clock';
+    clockUsed = true;
+  } else {
+    D = null;
+  }
+
+  let S = (settings.structureLabel || '').trim();
+  if (S !== '') {
+    if (isValidLabel(S)) {
+      sources.S = 'manual';
+    } else {
+      diag.add('E411', ruleWhere('Параметры: метка версии структуры (S)'), `«${clip(S)}»`);
+      S = null;
+    }
+  } else if (clockLabel && (!D || clockLabel <= D)) {
+    S = clockLabel;
+    sources.S = 'clock';
+    clockUsed = true;
+  } else if (D) {
+    // Метка D раньше текущего времени: структура получает ту же метку.
+    S = D;
+    sources.S = 'data';
+  } else {
+    S = null;
+  }
+  if (D && S && S > D) {
+    diag.add('E413', ruleWhere('Параметры: метки версий'), `S = ${S}, D = ${D}`);
+  }
+
+  const dataBase = readBaseName(settings.manual.dataFileName, DEFAULT_BASE_NAMES.data, 'имя файла набора', diag);
+  const structBase = readBaseName(settings.manual.structureFileName, DEFAULT_BASE_NAMES.structure, 'имя файла структуры', diag);
+  const plan = {
+    labels: { D, S },
+    labelSources: sources,
+    baseNames: dataBase && structBase ? { data: dataBase, structure: structBase } : null,
+    fileNames: {},
+    clock: clockUsed ? clock : null,
+    notes: [],
+  };
+  if (plan.baseNames && D && S) {
+    for (const format of formats) {
+      plan.fileNames[format] = {
+        data: `${dataBase}-${D}-${structBase}-${S}.${format}`,
+        structure: `${structBase}-${S}.${STRUCTURE_EXT_OF[format]}`,
+      };
+    }
+  }
+  plan.notes.push(`Паспорт не выбран: формируются только файлы набора и структуры во всех форматах (${formats.map((x) => x.toUpperCase()).join(', ')}); meta.csv не формируется.`);
+  if (plan.clock) {
+    const which = [sources.D === 'clock' ? 'D' : null, sources.S === 'clock' ? 'S' : null].filter(Boolean).join(' и ');
+    plan.notes.push(`Метка ${which} получена по текущему времени (${describeClockSource(plan.clock)}). Чтобы повторный запуск дал те же имена файлов, задайте метки в «Параметрах».`);
+  }
+  return plan;
+}
+
 module.exports = {
   planPublication,
+  planDataFiles,
   needsClock,
   labelsFromDataUrl,
   templateFileNames,

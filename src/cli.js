@@ -7,6 +7,9 @@
  *   node src/cli.js check  --passport П.xlsx --dataset Т.xlsx [параметры]
  *   node src/cli.js export --passport П.xlsx --dataset Т.xlsx --out ПАПКА [параметры]
  *
+ * Без --passport формируются только файлы набора и структуры во всех трёх форматах (meta.csv нет);
+ * действуют --data-name, --structure-name, --data-label, --structure-label, --text-columns.
+ *
  * Параметры: --format csv|xml|json, --scenario manual|parser, --passport-sheet, --dataset-sheet,
  *   --data-name, --structure-name, --base-url, --passport-url, --standard-url,
  *   --data-label, --structure-label, --history-keys "ключ,URL", --text-columns,
@@ -62,7 +65,8 @@ function jobFromArgs(a) {
 
 function printSummary(result) {
   const c = result.counts;
-  console.log(`Формат: ${result.format.toUpperCase()}; сценарий: ${result.scenarioTitle}`);
+  if (result.mode === 'data') console.log(`Режим: ${result.modeTitle}; форматы: ${result.formats.map((f) => f.toUpperCase()).join(', ')}`);
+  else console.log(`Формат: ${result.format.toUpperCase()}; сценарий: ${result.scenarioTitle}`);
   console.log(`Записей: ${c.records === null ? '—' : c.records}; полей: ${c.fields === null ? '—' : c.fields}; ошибок: ${c.errors}; предупреждений: ${c.warnings}`);
   for (const d of result.diagnostics) {
     const where = [d.book, d.sheet && `лист «${d.sheet}»`, d.cell, d.rule].filter(Boolean).join(', ');
@@ -93,7 +97,7 @@ async function main() {
   if (res.result && !a.json) printSummary(res.result);
   if (a.json) console.log(JSON.stringify(res, null, 2));
   if (res.status === 'written') {
-    console.log(`Комплект сформирован: ${res.dir}`);
+    console.log(`${res.result.mode === 'data' ? 'Файлы набора и структуры сформированы' : 'Комплект сформирован'}: ${res.dir}`);
     for (const f of res.files) console.log(`  ${f.name}  ${f.size} байт  ${f.sha256}`);
     process.exit(0);
   }

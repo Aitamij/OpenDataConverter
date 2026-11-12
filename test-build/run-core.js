@@ -93,6 +93,37 @@ function appRoot() {
     log.push('HTML-парсер: ОШИБКА ' + JSON.stringify(parser.result?.diagnostics));
   }
 
+  // Режим 1.3.0 без паспорта: шесть файлов набора и структуры во всех форматах.
+  const dataOut = path.join(outRoot, 'data-only');
+  fs.rmSync(dataOut, { recursive: true, force: true });
+  fs.mkdirSync(dataOut, { recursive: true });
+  const dataOnly = await core.runExport({ clockLabel: CLOCK_LABEL, dataset: { path: path.join(samples, 'Таблица.xlsx') } }, { outDir: dataOut });
+  if (dataOnly.status === 'written') {
+    const names = fs.readdirSync(dataOnly.dir).sort();
+    const expected = [
+      ...['csv', 'xml', 'json'].map(ext => `data-${CLOCK_LABEL}-structure-${CLOCK_LABEL}.${ext}`),
+      ...['csv', 'xsd', 'json'].map(ext => `structure-${CLOCK_LABEL}.${ext}`),
+      'validation-report.txt',
+    ].sort();
+    const report = fs.readFileSync(path.join(dataOnly.dir, 'validation-report.txt'), 'utf8');
+    if (names.join('\n') !== expected.join('\n') || !report.includes('Запись не формируется: паспорт не выбран')) {
+      failed = true;
+      log.push('без паспорта: ОШИБКА состава результата или отчёта');
+    }
+    for (const { name, size, sha256 } of dataOnly.files) {
+      if (name === 'validation-report.txt') continue;
+      if (!report.includes(`${name}; ${size} байт; SHA-256 ${sha256}`)) {
+        failed = true;
+        log.push('без паспорта: ОШИБКА контрольной суммы в отчёте ' + name);
+      }
+      sums.push(sha256 + '  data-only/' + name);
+    }
+    log.push('без паспорта: ' + names.join(' '));
+  } else {
+    failed = true;
+    log.push('без паспорта: ОШИБКА ' + JSON.stringify(dataOnly.result?.diagnostics));
+  }
+
   // Проверка 2 раздела 10: книги без изменений.
   const bad = await core.runCheck({ format: 'csv', passport: { path: path.join(samples, 'Паспорт.xls') }, dataset: { path: path.join(samples, 'Таблица.ods') } });
   const found = bad.diagnostics.map((d) => `${d.code}@${d.cell}`).join(' ');

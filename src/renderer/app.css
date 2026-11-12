@@ -274,3 +274,8 @@ td.empty { color: #9aa2b0; font-style: italic; }
 .btn-choice b { display: block; margin-bottom: 0.2rem; }
 .btn-choice span { display: block; font-weight: 400; color: var(--muted); }
 #dlg-link-text { overflow-wrap: anywhere; }
+
+/* Недоступные без паспорта шаг и параметры */
+.step.is-off .step-label, .step.is-off select { opacity: 0.55; }
+#dlg-params .is-off > legend, #dlg-params .is-off > label, #dlg-params .is-off .hint, #dlg-params .is-off .radio { opacity: 0.55; }
+#dlg-params #params-mode-note { margin-bottom: 1rem; }

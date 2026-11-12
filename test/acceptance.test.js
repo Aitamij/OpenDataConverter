@@ -834,3 +834,174 @@ test('1.2.2: при пустой Q2 ссылка J и опубликованна
   assert.deepEqual(h.errorCodes(conflict), ['E416']);
   assert.equal(h.find(conflict, 'E416')[0].cell, 'J2');
 });
+
+test('1.3.0: без паспорта формируются шесть файлов набора и структуры во всех форматах', async () => {
+  const out = h.tmpDir();
+  const job = {
+    dataset: { path: h.sample('Таблица.xlsx') },
+    manual: { dataFileName: 'szn', structureFileName: 'szn_structure' },
+    clockLabel: '20261111T1247',
+    // Параметры паспорта без паспорта не действуют, даже если переданы.
+    format: 'xml', scenario: 'parser', baseUrl: h.BASE, standardUrl: h.STANDARD_URL,
+    historyKeys: 'structure-20230110T0000,' + h.BASE + 'structure-20230110T0000.csv',
+    previousStructurePath: path.join(out, 'нет-такого-файла.csv'),
+  };
+  const checked = await core.runCheck(job);
+  assert.equal(checked.ok, true, JSON.stringify(checked.diagnostics));
+  assert.equal(checked.mode, core.MODE_DATA);
+  assert.deepEqual(checked.formats, ['csv', 'xml', 'json']);
+  assert.deepEqual(checked.labels, { D: '20261111T1247', S: '20261111T1247' });
+  assert.deepEqual(checked.counts, { errors: 0, warnings: 0, records: 5, fields: 12 }, 'минимум записей — как при ручной загрузке');
+  assert.equal(checked.sources.passport, null);
+  assert.deepEqual(checked.outputs.map((o) => o.name), [
+    'szn-20261111T1247-szn_structure-20261111T1247.csv', 'szn_structure-20261111T1247.csv',
+    'szn-20261111T1247-szn_structure-20261111T1247.xml', 'szn_structure-20261111T1247.xsd',
+    'szn-20261111T1247-szn_structure-20261111T1247.json', 'szn_structure-20261111T1247.json',
+  ]);
+
+  const res = await core.runExport(job, { outDir: out, startedAt: new Date(2026, 10, 11, 12, 47, 35), checked: { datasetSha256: checked.sources.dataset.sha256, clockLabel: '20261111T1247' } });
+  assert.equal(res.status, 'written', JSON.stringify(res.result && res.result.diagnostics));
+  assert.equal(path.basename(res.dir), 'szn-20261111T124735', 'каталог назван по основе имени файла набора');
+  const kit = readKit(res.dir);
+  assert.deepEqual(Object.keys(kit).sort(), checked.outputs.map((o) => o.name).concat('validation-report.txt').sort(), 'шесть файлов и отчёт, meta.csv нет');
+
+  // Файлы совпадают побайтно с файлами комплекта того же формата, сформированного с паспортом.
+  for (const format of core.FORMATS) {
+    const edits = format === 'csv' ? {} : { I2: format.toUpperCase() };
+    const passport = h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(out, `паспорт-${format}.xlsx`), edits);
+    const full = await core.runCheck({ format, scenario: 'manual', passport: { path: passport }, dataset: job.dataset, manual: job.manual, clockLabel: job.clockLabel });
+    assert.equal(full.ok, true, JSON.stringify(full.diagnostics));
+    assert.ok(kit[full.files.data].equals(full.artifacts.data), `набор ${format}`);
+    assert.ok(kit[full.files.structure].equals(full.artifacts.structure), `структура ${format}`);
+  }
+
+  const report = kit['validation-report.txt'].toString('utf8');
+  assert.match(report, /Режим: только набор и структура \(паспорт не выбран\)/);
+  assert.match(report, /Форматы: CSV, XML, JSON/);
+  assert.ok(!/Сценарий подготовки|Исторические версии|методических рекомендаций:|Файл прежней структуры/.test(report), 'параметры паспорта в отчёт не попадают');
+});
+
+test('1.3.0: без паспорта действуют метки и имена из параметров, ошибки набора блокируют все файлы', async () => {
+  const dataset = { path: h.sample('Таблица.xlsx') };
+  const labelled = await core.runCheck({ dataset, dataLabel: '20240315T1247', structureLabel: '20230110T0000' });
+  assert.equal(labelled.ok, true, JSON.stringify(labelled.diagnostics));
+  assert.equal(labelled.clock, null, 'обе метки заданы — время не запрашивается');
+  assert.deepEqual(labelled.outputs.filter((o) => o.format === 'xml').map((o) => o.name), ['data-20240315T1247-structure-20230110T0000.xml', 'structure-20230110T0000.xsd']);
+
+  // Метка D раньше текущего времени — структура получает ту же метку.
+  const older = await core.runCheck({ dataset, dataLabel: '20240315T1247', clockLabel: '20261111T1247' });
+  assert.deepEqual(older.labels, { D: '20240315T1247', S: '20240315T1247' });
+  assert.deepEqual(older.labelSources, { D: 'manual', S: 'data' });
+
+  assert.deepEqual(h.errorCodes(await core.runCheck({ dataset, dataLabel: '2024-03-15', clockLabel: '20261111T1247' })), ['E411']);
+  assert.deepEqual(h.errorCodes(await core.runCheck({ dataset, dataLabel: '20240315T0000', structureLabel: '20240316T0000' })), ['E413']);
+  assert.deepEqual(h.errorCodes(await core.runCheck({ dataset, manual: { dataFileName: 'a/b' }, clockLabel: '20261111T1247' })), ['E501']);
+
+  // Одна запись при минимуме две: файлы не формируются ни в одном формате.
+  const dir = h.tmpDir();
+  const single = path.join(dir, 'одна-запись.xlsx');
+  h.makeBook(single, [['Название', 'Адрес'], ['Name', 'Address'], ['Центр', 'Москва']]);
+  const short = await core.runCheck({ dataset: { path: single }, clockLabel: '20261111T1247' });
+  assert.deepEqual(h.errorCodes(short), ['E307']);
+  assert.equal(short.artifacts, null);
+  const blocked = await core.runExport({ dataset: { path: single }, clockLabel: '20261111T1247' }, { outDir: dir });
+  assert.equal(blocked.status, 'invalid');
+  assert.deepEqual(fs.readdirSync(dir), ['одна-запись.xlsx']);
+
+  // Набор данных обязателен в любом режиме.
+  assert.deepEqual(h.errorCodes(await core.runCheck({ clockLabel: '20261111T1247' })), ['E101']);
+});
+
+test('10. Без паспорта ODS, XLS и XLSX дают одинаковые шесть файлов и проверяемый отчёт', async (t) => {
+  const out = h.tmpDir();
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  let reference;
+  for (const ext of EXTS) {
+    const res = await core.runExport({ dataset: { path: h.sample(`Таблица.${ext}`) }, clockLabel: CLOCK_LABEL }, { outDir: out });
+    assert.equal(res.status, 'written', `${ext}: ${JSON.stringify(res.result?.diagnostics)}`);
+    const kit = readKit(res.dir);
+    const report = kit['validation-report.txt'].toString('utf8');
+    delete kit['validation-report.txt'];
+    assert.equal(Object.keys(kit).length, 6);
+    assert.ok(!Object.hasOwn(kit, 'meta.csv'));
+    if (reference) assert.deepEqual(kit, reference, `файлы из книги ${ext}`);
+    else reference = kit;
+    for (const [name, bytes] of Object.entries(kit)) {
+      assert.ok(report.includes(`${name}; ${bytes.length} байт; SHA-256 ${h.sha(path.join(res.dir, name))}`), name);
+    }
+    assert.match(report, /Запись не формируется: паспорт не выбран/);
+  }
+});
+
+test('11. Без паспорта проверяются текстовые столбцы и символы XML', async (t) => {
+  const dir = h.tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const valid = h.makeBook(path.join(dir, 'коды.xlsx'), [
+    ['Локальный код', 'Описание'], ['Code', 'Description'], [12, 'Москва'], ['007', 'Аша'],
+  ]);
+  const job = { dataset: { path: valid }, clockLabel: CLOCK_LABEL };
+  assert.equal((await core.runCheck(job)).ok, true);
+  const textOnly = await core.runCheck({ ...job, textColumns: 'A' });
+  assert.equal(textOnly.ok, false);
+  assert.ok(textOnly.diagnostics.some(d => d.level === 'error' && d.cell === 'A3'));
+  assert.equal(textOnly.artifacts, null);
+
+  const badXml = h.patchBook(valid, path.join(dir, 'xml.xlsx'), { B3: 'Недопустимый символ\u0002' });
+  const blocked = await core.runExport({ ...job, dataset: { path: badXml }, format: 'csv' }, { outDir: dir });
+  assert.equal(blocked.status, 'invalid');
+  assert.deepEqual(h.find(blocked.result, 'E116').map(d => d.cell), ['B3']);
+  assert.equal(blocked.result.artifacts, null);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['xml.xlsx', 'коды.xlsx'].sort());
+});
+
+test('12. Без паспорта выгрузка сохраняет время проверки и отклоняет изменённую книгу', async (t) => {
+  const out = h.tmpDir();
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const dataset = path.join(out, 'Набор.xlsx');
+  fs.copyFileSync(h.sample('Таблица.xlsx'), dataset);
+  const job = { dataset: { path: dataset } };
+  const checked = await core.runCheck(job, {
+    currentTime: async () => ({ date: new Date(2026, 10, 12, 13, 8), source: 'ntp', server: '0.ru.pool.ntp.org' }),
+  });
+  assert.equal(checked.ok, true, JSON.stringify(checked.diagnostics));
+  const opts = {
+    outDir: out,
+    startedAt: new Date(2026, 10, 12, 13, 10, 30),
+    checked: { datasetSha256: checked.sources.dataset.sha256, clockLabel: checked.clock.label, clockSource: checked.clock.source, clockServer: checked.clock.server },
+  };
+  const hooks = { currentTime: async () => assert.fail('выгрузка должна использовать время проверки') };
+  const first = await core.runExport(job, opts, hooks);
+  const repeat = await core.runExport(job, opts, hooks);
+  assert.equal(first.status, 'written');
+  assert.equal(repeat.status, 'written');
+  assert.notEqual(first.dir, repeat.dir);
+  assert.deepEqual(first.result.labels, { D: '20261112T1308', S: '20261112T1308' });
+  assert.deepEqual(repeat.result.labels, first.result.labels);
+  assert.deepEqual(repeat.files.filter(f => f.name !== 'validation-report.txt'), first.files.filter(f => f.name !== 'validation-report.txt'));
+  h.patchBook(dataset, dataset, { A3: 'Новое значение' });
+  const before = fs.readdirSync(out).sort();
+  const stale = await core.runExport(job, opts, hooks);
+  assert.equal(stale.status, 'source-changed');
+  assert.match(stale.message, /Набор\.xlsx/);
+  assert.deepEqual(fs.readdirSync(out).sort(), before);
+});
+
+test('13. CLI без паспорта формирует все форматы даже с параметрами публикации', (t) => {
+  const out = h.tmpDir();
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const { execFileSync } = require('node:child_process');
+  const output = execFileSync(process.execPath, [
+    path.join(__dirname, '..', 'src', 'cli.js'), 'export', '--dataset', h.sample('Таблица.xls'), '--out', out,
+    '--format', 'xml', '--scenario', 'parser', '--base-url', 'некорректный адрес',
+    '--data-name', 'services', '--structure-name', 'columns', '--data-label', '20240315T1247', '--structure-label', '20230110T0000',
+  ], { encoding: 'utf8' });
+  assert.match(output, /Файлы набора и структуры сформированы/);
+  const [name, ...other] = fs.readdirSync(out);
+  assert.match(name, /^services-\d{8}T\d{6}$/);
+  assert.deepEqual(other, []);
+  assert.deepEqual(fs.readdirSync(path.join(out, name)).sort(), [
+    'services-20240315T1247-columns-20230110T0000.csv', 'columns-20230110T0000.csv',
+    'services-20240315T1247-columns-20230110T0000.xml', 'columns-20230110T0000.xsd',
+    'services-20240315T1247-columns-20230110T0000.json', 'columns-20230110T0000.json', 'validation-report.txt',
+  ].sort());
+});

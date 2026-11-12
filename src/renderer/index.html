@@ -12,26 +12,11 @@
   <main class="content" id="content" tabindex="-1">
     <header class="page-head">
       <h1>Конвертер открытых данных</h1>
-      <p class="lead">Паспорт и таблица из книг ODS, XLS, XLSX — в комплект для публикации: паспорт meta.csv, набор, структура и отчёт о проверке.</p>
+      <p class="lead">Таблица и паспорт из книг ODS, XLS, XLSX — в комплект для публикации: паспорт meta.csv, набор, структура и отчёт о проверке. Без паспорта — только файлы набора и структуры в форматах CSV, XML и JSON.</p>
     </header>
 
-    <section class="step" aria-labelledby="h-passport">
-      <div class="step-label"><span class="step-num" aria-hidden="true">1</span><h2 id="h-passport">Паспорт</h2></div>
-      <div class="step-body">
-        <div class="file-row">
-          <button type="button" class="btn" id="btn-passport">Выбрать файл…</button>
-          <div class="file-info" id="passport-info" aria-live="polite"><span class="muted">Книга с паспортом набора не выбрана</span></div>
-        </div>
-        <div class="sheet-row" id="passport-sheet-row" hidden>
-          <label for="passport-sheet">Лист</label>
-          <select id="passport-sheet"></select>
-        </div>
-        <p class="note note-warning passport-note" id="passport-note" role="note" hidden></p>
-      </div>
-    </section>
-
     <section class="step" aria-labelledby="h-dataset">
-      <div class="step-label"><span class="step-num" aria-hidden="true">2</span><h2 id="h-dataset">Набор данных</h2></div>
+      <div class="step-label"><span class="step-num" aria-hidden="true">1</span><h2 id="h-dataset">Набор данных</h2></div>
       <div class="step-body">
         <div class="file-row">
           <button type="button" class="btn" id="btn-dataset">Выбрать файл…</button>
@@ -44,7 +29,24 @@
       </div>
     </section>
 
-    <section class="step" aria-labelledby="h-format">
+    <section class="step" aria-labelledby="h-passport">
+      <div class="step-label"><span class="step-num" aria-hidden="true">2</span><h2 id="h-passport">Паспорт</h2></div>
+      <div class="step-body">
+        <div class="file-row">
+          <button type="button" class="btn" id="btn-passport">Выбрать файл…</button>
+          <div class="file-info" id="passport-info" aria-live="polite"><span class="muted">Книга с паспортом набора не выбрана</span></div>
+          <button type="button" class="btn btn-link" id="btn-passport-clear" hidden>Убрать паспорт</button>
+        </div>
+        <div class="sheet-row" id="passport-sheet-row" hidden>
+          <label for="passport-sheet">Лист</label>
+          <select id="passport-sheet"></select>
+        </div>
+        <p class="hint" id="passport-hint">Необязательно. Без паспорта формируются только файлы набора и структуры — сразу в трёх форматах: CSV, XML и JSON. С паспортом формируется комплект с meta.csv в одном выбранном формате.</p>
+        <p class="note note-warning passport-note" id="passport-note" role="note" hidden></p>
+      </div>
+    </section>
+
+    <section class="step" id="step-format" aria-labelledby="h-format">
       <div class="step-label"><span class="step-num" aria-hidden="true">3</span><h2 id="h-format">Формат набора</h2></div>
       <div class="step-body">
         <div class="inline-row">
@@ -119,7 +121,8 @@
   <form method="dialog" id="params-form" novalidate>
     <header class="dlg-head"><h2 id="dlg-params-title">Параметры</h2></header>
     <div class="dlg-body">
-      <fieldset>
+      <p class="note" id="params-mode-note" hidden>Паспорт не выбран: доступны только параметры файлов набора и структуры — имена файлов, метки версий и текстовые столбцы. Остальные параметры относятся к паспорту и станут доступны после его выбора.</p>
+      <fieldset data-needs-passport>
         <legend>Сценарий подготовки</legend>
         <label class="radio"><input type="radio" name="scenario" value="manual"> <span><b>Ручная загрузка</b> — файлы загружаются на Портал открытых данных в личном кабинете поставщика</span></label>
         <label class="radio"><input type="radio" name="scenario" value="parser"> <span><b>Импорт через HTML-парсер</b> — файлы размещаются на сайте поставщика под версионными именами</span></label>
@@ -139,7 +142,7 @@
         </div>
       </fieldset>
 
-      <fieldset data-scenario="parser">
+      <fieldset data-scenario="parser" data-needs-passport>
         <legend>Адреса публикации</legend>
         <div class="field">
           <label for="p-base-url">Публичный базовый URL</label>
@@ -153,7 +156,7 @@
         </div>
       </fieldset>
 
-      <fieldset>
+      <fieldset data-needs-passport>
         <legend>Версия методических рекомендаций</legend>
         <div class="field">
           <label for="p-standard-url">URL версии методических рекомендаций</label>
@@ -175,12 +178,12 @@
           </div>
         </div>
         <p class="hint">Вид метки: ГГГГММДДTЧЧмм, например 20240315T0000. Пустые метки определяются автоматически: из версионного имени файла в ссылке на текущую версию; иначе по текущему времени. Время запрашивается у серверов 0–3.ru.pool.ntp.org, а при их недоступности берётся из системных часов компьютера. Чтобы выпустить данные с прежней структурой, задайте S явно — метку уже опубликованной структуры.</p>
-        <div class="field">
+        <div class="field" data-needs-passport>
           <label for="p-history">Исторические версии</label>
           <textarea id="p-history" rows="3" spellcheck="false" placeholder="structure-20230110T0000,https://example.ru/storage?id=00a854c1"></textarea>
           <p class="hint">По одной записи в строке, как в meta.csv: «ключ,URL» — имя версии без расширения, запятая, ссылка. Например: data-20230110T0000-structure-20230110T0000,https://… или structure-20230110T0000,https://… Записи добавляются в meta.csv как прошлые версии; ссылка может содержать «?» и не содержать имени файла. Прошлые версии можно перечислить и в паспорте: по одной ссылке в ячейке, начиная с P3 и Q3.</p>
         </div>
-        <div class="field">
+        <div class="field" data-needs-passport>
           <label for="p-prev-structure">Файл прежней структуры для сверки</label>
           <div class="path-row">
             <input type="text" id="p-prev-structure" spellcheck="false" autocomplete="off" placeholder="необязательно">

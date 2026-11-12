@@ -47,7 +47,9 @@ function buildReport({ result, run, kitFiles }) {
   L.push(REPORT_SIGNATURE);
   L.push(`Версия приложения: ${run.appVersion}`);
   L.push(`Дата и время запуска: ${formatLocalTime(run.startedAt)}`);
-  L.push(`Операция: ${run.operation === 'export' ? 'формирование комплекта' : 'проверка без записи комплекта'}`);
+  const dataOnly = result.mode === 'data'; // паспорт не выбран: только файлы набора и структуры
+  if (dataOnly) L.push(`Операция: ${run.operation === 'export' ? 'формирование файлов набора и структуры' : 'проверка без записи файлов'}`);
+  else L.push(`Операция: ${run.operation === 'export' ? 'формирование комплекта' : 'проверка без записи комплекта'}`);
   L.push('');
   L.push('[Источники]');
   for (const [title, src] of [['Паспорт', result.sources.passport], ['Набор данных', result.sources.dataset]]) {
@@ -55,18 +57,24 @@ function buildReport({ result, run, kitFiles }) {
     L.push(`${title}: ${src.path}`);
     L.push(`  лист: ${src.sheet ? '«' + src.sheet + '»' : 'не определён'}; формат книги: ${src.kind ? src.kind.toUpperCase() : 'не определён'}; SHA-256: ${src.sha256 || 'не вычислен'}`);
   }
+  if (dataOnly) L.push('Паспорт: не выбран — meta.csv не формируется');
   L.push('');
   L.push('[Параметры]');
-  L.push(`Сценарий подготовки: ${SCENARIO_TITLE[s.scenario]}`);
-  L.push(`Формат набора: ${s.format.toUpperCase()}`);
-  if (s.scenario === 'parser') {
+  if (dataOnly) {
+    L.push('Режим: только набор и структура (паспорт не выбран)');
+    L.push(`Форматы: ${result.formats.map((f) => f.toUpperCase()).join(', ')}`);
+  } else {
+    L.push(`Сценарий подготовки: ${SCENARIO_TITLE[s.scenario]}`);
+    L.push(`Формат набора: ${s.format.toUpperCase()}`);
+  }
+  if (!dataOnly && s.scenario === 'parser') {
     L.push(`Публичный базовый URL: ${s.baseUrl || 'не задан'}`);
     L.push(`Адрес паспорта: ${s.passportUrl || (s.baseUrl ? 'по базовому URL' : 'не задан')}`);
   } else {
     L.push(`Основа имени файла набора: ${(result.baseNames && result.baseNames.data) || 'data'}`);
     L.push(`Основа имени файла структуры: ${(result.baseNames && result.baseNames.structure) || 'structure'}`);
   }
-  L.push(`URL версии методических рекомендаций: ${s.standardUrl || 'не задан'}`);
+  if (!dataOnly) L.push(`URL версии методических рекомендаций: ${s.standardUrl || 'не задан'}`);
   const labelSource = (which) => {
     const source = result.labelSources ? result.labelSources[which] : null;
     if (source === 'manual') return ' (задана в параметрах)';
@@ -78,22 +86,25 @@ function buildReport({ result, run, kitFiles }) {
   L.push(`Метка версии данных (D): ${result.labels.D || 'не определена'}${labelSource('D')}`);
   L.push(`Метка версии структуры (S): ${result.labels.S || 'не определена'}${labelSource('S')}`);
   L.push(`Текстовые столбцы: ${s.textColumns || 'не заданы'}`);
-  if (s.historyKeys.trim()) {
+  if (!dataOnly && s.historyKeys.trim()) {
     L.push('Исторические версии:');
     for (const line of s.historyKeys.split('\n')) if (line.trim()) L.push('  ' + line.trim());
   }
-  if (s.previousStructurePath) L.push(`Файл прежней структуры для сверки: ${s.previousStructurePath}`);
+  if (!dataOnly && s.previousStructurePath) L.push(`Файл прежней структуры для сверки: ${s.previousStructurePath}`);
   L.push('');
   L.push('[Итог]');
   const c = result.counts;
-  if (result.ok) {
+  if (dataOnly) {
+    if (result.ok) L.push(run.operation === 'export' ? 'Результат: ошибок нет, файлы набора и структуры сформированы.' : 'Результат: ошибок нет, файлы набора и структуры готовы к выгрузке.');
+    else L.push('Результат: обнаружены ошибки, файлы не сформированы.');
+  } else if (result.ok) {
     L.push(run.operation === 'export' ? 'Результат: ошибок нет, комплект сформирован.' : 'Результат: ошибок нет, комплект готов к выгрузке.');
   } else {
     L.push('Результат: обнаружены ошибки, комплект не сформирован.');
   }
   L.push(`Записей: ${c.records === null ? 'не определено' : c.records}; полей: ${c.fields === null ? 'не определено' : c.fields}`);
   L.push(`Ошибок: ${c.errors}; предупреждений: ${c.warnings}`);
-  if (run.kitDir) L.push(`Каталог комплекта: ${run.kitDir}`);
+  if (run.kitDir) L.push(`${dataOnly ? 'Каталог результата' : 'Каталог комплекта'}: ${run.kitDir}`);
   for (const note of result.notes) L.push(`Примечание: ${note}`);
   L.push('');
   L.push(KIT_SECTION);
@@ -101,14 +112,17 @@ function buildReport({ result, run, kitFiles }) {
     for (const f of kitFiles) L.push(`${f.name}; ${f.size} байт; SHA-256 ${f.sha256}`);
     L.push(`${result.files.report}`);
   } else {
-    for (const name of [result.files.passport, result.files.data, result.files.structure, result.files.report]) {
+    const names = dataOnly ? result.outputs.map((o) => o.name) : [result.files.passport, result.files.data, result.files.structure];
+    for (const name of names.concat(result.files.report)) {
       if (name) L.push(`${name}; не записан`);
     }
   }
   L.push('');
   L.push('[Запись реестра наборов]');
   const reg = result.registry;
-  if (reg.identifier && reg.title && reg.format) {
+  if (dataOnly) {
+    L.push('Запись не формируется: паспорт не выбран.');
+  } else if (reg.identifier && reg.title && reg.format) {
     L.push('Добавьте запись в существующий реестр поставщика (колонки property,title,value,format):');
     L.push(`  Идентификатор: ${reg.identifier}`);
     L.push(`  Название: ${reg.title}`);

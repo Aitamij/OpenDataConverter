@@ -43,6 +43,12 @@
   };
 
   const busy = () => state.phase === 'checking' || state.phase === 'exporting';
+  /**
+   * Паспорт не выбран: формируются только файлы набора и структуры во всех форматах.
+   * Формат набора и параметры, относящиеся к паспорту, в этом режиме недоступны.
+   */
+  const dataOnly = () => state.passport.path === '';
+  const ALL_FORMATS = ['csv', 'xml', 'json'];
 
   // ── Вспомогательные функции построения разметки ──────────────────────────
 
@@ -86,6 +92,19 @@
 
   function buildJob() {
     const p = state.params;
+    if (dataOnly()) {
+      // Без паспорта действуют только параметры набора: имена файлов, метки версий, текстовые столбцы.
+      return {
+        format: state.format,
+        scenario: 'manual',
+        passport: { path: '', sheet: '' },
+        dataset: { path: state.dataset.path, sheet: state.dataset.sheet },
+        textColumns: p.textColumns,
+        manual: { dataFileName: p.dataFileName, structureFileName: p.structureFileName },
+        dataLabel: p.dataLabel,
+        structureLabel: p.structureLabel,
+      };
+    }
     return {
       format: state.format,
       scenario: p.scenario,
@@ -105,7 +124,7 @@
   }
 
   const bookReady = (b) => b.ok && b.sheet !== '';
-  const canCheck = () => !busy() && bookReady(state.passport) && bookReady(state.dataset);
+  const canCheck = () => !busy() && bookReady(state.dataset) && (dataOnly() || bookReady(state.passport));
   /** После нажатия «Сформировать комплект» повторный запуск блокируется на это время. */
   const EXPORT_LOCK_MS = 3000;
   let exportLockUntil = 0;
@@ -154,6 +173,15 @@
       book.error = info.error.message;
     }
     invalidate();
+  }
+
+  /** Отказ от паспорта: возврат к формированию только файлов набора и структуры. */
+  function clearPassport() {
+    if (busy() || dataOnly()) return;
+    state.passport = emptyBook();
+    state.dataUrlMode = null;
+    invalidate();
+    $('btn-passport').focus();
   }
 
   function renderBook(kind) {
@@ -222,13 +250,19 @@
     const r = state.result;
     if (r && r.files && r.files.data && r.files.structure) return { data: r.files.data, structure: r.files.structure, passport: r.files.passport, report: r.files.report };
     const clean = (v, fallback) => (v || '').trim().replace(/\.(csv|xml|json|xsd)$/i, '') || fallback;
-    const dataBase = p.scenario === 'parser' ? 'data' : clean(p.dataFileName, 'data');
-    const structBase = p.scenario === 'parser' ? 'structure' : clean(p.structureFileName, 'structure');
-    const D = (p.dataLabel || '').trim() || '<D>';
-    const S = (p.structureLabel || '').trim() || '<S>';
+    const fixed = !dataOnly() && p.scenario === 'parser'; // у HTML-парсера основы имён фиксированы
+    const dataBase = fixed ? 'data' : clean(p.dataFileName, 'data');
+    const structBase = fixed ? 'structure' : clean(p.structureFileName, 'structure');
+    // После проверки метки известны; до неё показываются заданные вручную либо обозначения <D> и <S>.
+    const D = (r && r.labels && r.labels.D) || (p.dataLabel || '').trim() || '<D>';
+    const S = (r && r.labels && r.labels.S) || (p.structureLabel || '').trim() || '<S>';
     return {
       data: `${dataBase}-${D}-${structBase}-${S}.${fmt}`,
       structure: `${structBase}-${S}.${STRUCTURE_EXT[fmt]}`,
+      // Имена без расширения — для режима без паспорта, где формируются все форматы.
+      dataStem: `${dataBase}-${D}-${structBase}-${S}`,
+      structureStem: `${structBase}-${S}`,
+      dataBase,
       passport: 'meta.csv',
       report: 'validation-report.txt',
     };
@@ -236,31 +270,43 @@
 
   function render() {
     const isBusy = busy();
+    const noPassport = dataOnly();
+    renderBook('dataset');
     renderBook('passport');
     renderPassportNote();
-    renderBook('dataset');
+    $('btn-passport-clear').hidden = noPassport;
+    $('passport-hint').hidden = !noPassport;
 
-    // Формат
+    // Формат: без паспорта недоступен — файлы формируются во всех форматах.
     $('format').value = state.format;
+    $('step-format').classList.toggle('is-off', noPassport);
     const names = fileNamesPreview();
-    $('format-hint').textContent = `Файл набора: ${names.data} · файл структуры: ${names.structure} · паспорт: ${names.passport}`;
+    $('format-hint').textContent = noPassport
+      ? `Доступен после выбора паспорта. Без паспорта файлы формируются во всех форматах: набор — ${names.dataStem} (.csv, .xml, .json), структура — ${names.structureStem} (.csv, .xsd, .json).`
+      : `Файл набора: ${names.data} · файл структуры: ${names.structure} · паспорт: ${names.passport}`;
 
     // Папка результата
     if ($('out-dir').value !== state.outDir) $('out-dir').value = state.outDir;
     const r = state.result;
     const kitName = r && r.registry && r.registry.identifier ? r.kitDirName : null;
-    $('out-hint').textContent = kitName
-      ? `Каждая выгрузка создаёт новый каталог «${kitName}-<дата и время>» с файлами: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`
-      : `Каждая выгрузка создаёт новый каталог: идентификатор набора из паспорта и дата и время выгрузки. Файлы: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`;
+    if (noPassport) {
+      $('out-hint').textContent = `Каждая выгрузка создаёт новый каталог «${names.dataBase}-<дата и время>» с шестью файлами набора и структуры (CSV, XML, JSON) и отчётом ${names.report}.`;
+    } else {
+      $('out-hint').textContent = kitName
+        ? `Каждая выгрузка создаёт новый каталог «${kitName}-<дата и время>» с файлами: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`
+        : `Каждая выгрузка создаёт новый каталог: идентификатор набора из паспорта и дата и время выгрузки. Файлы: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`;
+    }
 
     // Параметры
     const p = state.params;
-    const summary = [`Сценарий: ${SCENARIO_TITLE[p.scenario]}`];
-    if (p.scenario === 'parser') summary.push(p.baseUrl ? `базовый URL: ${p.baseUrl}` : 'базовый URL не задан');
+    const summary = noPassport ? ['Паспорт не выбран: действуют имена файлов, метки версий и текстовые столбцы'] : [`Сценарий: ${SCENARIO_TITLE[p.scenario]}`];
+    if (!noPassport && p.scenario === 'parser') summary.push(p.baseUrl ? `базовый URL: ${p.baseUrl}` : 'базовый URL не задан');
     if (p.textColumns) summary.push(`текстовые столбцы: ${p.textColumns}`);
     $('params-summary').textContent = summary.join(' · ');
 
-    for (const id of ['btn-passport', 'btn-dataset', 'format', 'btn-out', 'out-dir', 'btn-params']) $(id).disabled = isBusy;
+    for (const id of ['btn-passport', 'btn-passport-clear', 'btn-dataset', 'btn-out', 'out-dir', 'btn-params']) $(id).disabled = isBusy;
+    $('format').disabled = isBusy || noPassport;
+    $('btn-export').textContent = noPassport ? 'Сформировать файлы' : 'Сформировать комплект';
 
     // Действия
     $('btn-check').disabled = !canCheck();
@@ -275,15 +321,24 @@
   }
 
   function actionsHint() {
-    if (!state.passport.path || !state.dataset.path) return 'Выберите книгу паспорта и книгу набора данных.';
+    const noPassport = dataOnly();
+    const what = noPassport ? 'файлы набора и структуры' : 'комплект';
+    if (!state.dataset.path) return 'Выберите книгу набора данных. Паспорт необязателен: без него формируются только файлы набора и структуры.';
     if (state.passport.loading || state.dataset.loading) return 'Чтение книги…';
-    if (state.passport.error || state.dataset.error) return 'Выберите другую книгу или исправьте исходный файл.';
-    if (!bookReady(state.passport) || !bookReady(state.dataset)) return 'Выберите лист книги.';
-    if (state.phase === 'idle') return 'Нажмите «Проверить»: формирование комплекта доступно после успешной проверки.';
+    if (state.passport.error || state.dataset.error) return state.passport.error && !state.dataset.error ? 'Выберите другую книгу паспорта, исправьте исходный файл или уберите паспорт.' : 'Выберите другую книгу или исправьте исходный файл.';
+    if (!bookReady(state.dataset) || (!noPassport && !bookReady(state.passport))) return 'Выберите лист книги.';
+    if (state.phase === 'idle') {
+      return noPassport
+        ? 'Паспорт не выбран: будут сформированы только файлы набора и структуры в форматах CSV, XML и JSON. Нажмите «Проверить».'
+        : 'Нажмите «Проверить»: формирование комплекта доступно после успешной проверки.';
+    }
     if (state.phase === 'errors') return 'Исправьте ошибки в исходной книге или параметрах и повторите проверку.';
-    if (state.phase === 'ready' && !state.outDir.trim()) return 'Чтобы сформировать комплект, выберите папку результата.';
-    if (state.phase === 'ready') return 'Проверка пройдена. Можно сформировать комплект.';
-    if (state.phase === 'exported') return exportLocked() ? 'Комплект сформирован. Повторная выгрузка станет доступна через 3 секунды.' : 'Комплект сформирован. Повторная выгрузка создаст новый каталог.';
+    if (state.phase === 'ready' && !state.outDir.trim()) return `Чтобы сформировать ${what}, выберите папку результата.`;
+    if (state.phase === 'ready') return `Проверка пройдена. Можно сформировать ${what}.`;
+    if (state.phase === 'exported') {
+      const done = noPassport ? 'Файлы сформированы.' : 'Комплект сформирован.';
+      return exportLocked() ? `${done} Повторная выгрузка станет доступна через 3 секунды.` : `${done} Повторная выгрузка создаст новый каталог.`;
+    }
     return '';
   }
 
@@ -302,19 +357,22 @@
     $('btn-save-report').disabled = !state.reportText || busy();
     $('btn-open-folder').hidden = !(state.phase === 'exported' && state.exported);
 
+    // Без паспорта результат — файлы набора и структуры, с паспортом — комплект.
+    const filesOnly = r ? r.mode === 'data' : dataOnly();
+    const ready = filesOnly ? 'Файлы набора и структуры готовы к формированию.' : 'Комплект готов к формированию.';
     if (state.phase === 'checking') setStatus('idle', 'Выполняется проверка…');
-    else if (state.phase === 'exporting') setStatus('idle', 'Выполняется формирование комплекта…');
+    else if (state.phase === 'exporting') setStatus('idle', filesOnly ? 'Выполняется формирование файлов…' : 'Выполняется формирование комплекта…');
     else if (state.message) setStatus(state.message.level, [el('b', { text: levelWord(state.message.level) }), state.message.text]);
     else if (!r) setStatus('idle', 'Проверка не выполнялась.');
     else if (state.phase === 'exported') {
-      setStatus('ok', [el('b', { text: 'Комплект сформирован. ' }), `Каталог: ${state.exported.dir}`]);
+      setStatus('ok', [el('b', { text: filesOnly ? 'Файлы набора и структуры сформированы. ' : 'Комплект сформирован. ' }), `Каталог: ${state.exported.dir}`]);
     } else if (r.ok) {
       setStatus(r.counts.warnings ? 'warning' : 'ok', [
         el('b', { text: 'Ошибок нет. ' }),
-        r.counts.warnings ? `Есть предупреждения (${r.counts.warnings}) — они не препятствуют выгрузке. Комплект готов к формированию.` : 'Комплект готов к формированию.',
+        r.counts.warnings ? `Есть предупреждения (${r.counts.warnings}) — они не препятствуют выгрузке. ${ready}` : ready,
       ]);
     } else {
-      setStatus('error', [el('b', { text: `Ошибка: найдено ошибок — ${r.counts.errors}. ` }), 'Комплект не формируется, пока ошибки не исправлены.']);
+      setStatus('error', [el('b', { text: `Ошибка: найдено ошибок — ${r.counts.errors}. ` }), filesOnly ? 'Файлы не формируются, пока ошибки не исправлены.' : 'Комплект не формируется, пока ошибки не исправлены.']);
     }
 
     counts.hidden = !r;
@@ -333,8 +391,14 @@
     if (r && (r.ok || state.phase === 'exported')) {
       const list = state.exported
         ? state.exported.files.map((f) => `${f.name} — ${f.size} байт`)
-        : [r.files.passport, r.files.data, r.files.structure, r.files.report];
-      const title = state.exported ? `Файлы комплекта (${state.exported.dir}):` : `Состав комплекта, формат ${r.format.toUpperCase()}:`;
+        : filesOnly
+          ? r.outputs.map((o) => o.name).concat(r.files.report)
+          : [r.files.passport, r.files.data, r.files.structure, r.files.report];
+      const title = state.exported
+        ? `${filesOnly ? 'Сформированные файлы' : 'Файлы комплекта'} (${state.exported.dir}):`
+        : filesOnly
+          ? 'Состав результата без паспорта — набор и структура в форматах CSV, XML и JSON:'
+          : `Состав комплекта, формат ${r.format.toUpperCase()}:`;
       replace(files, [el('div', { text: title }), el('ul', null, list.map((name) => el('li', { text: name })))]);
       files.hidden = false;
     } else {
@@ -467,7 +531,7 @@
     setTimeout(render, EXPORT_LOCK_MS + 50);
     const clock = state.result.clock || {};
     const checked = {
-      passportSha256: state.result.sources.passport.sha256,
+      passportSha256: state.result.sources.passport ? state.result.sources.passport.sha256 : '',
       datasetSha256: state.result.sources.dataset.sha256,
       // Время, полученное при проверке: выгрузка использует те же метки версий и имена файлов.
       clockLabel: clock.label || '',
@@ -484,13 +548,13 @@
     state.committing = false;
     if (res.status === 'cancelled') {
       state.phase = 'ready';
-      state.message = { level: 'idle', text: 'Выгрузка отменена. Временные файлы удалены, комплект не создан.' };
+      state.message = { level: 'idle', text: 'Выгрузка отменена. Временные файлы удалены, каталог результата не создан.' };
       render();
       return;
     }
     if (res.status !== 'done') {
       state.phase = 'ready';
-      state.message = { level: 'error', text: `комплект не сформирован (${res.message || 'внутренняя ошибка'}).` };
+      state.message = { level: 'error', text: `результат не сформирован (${res.message || 'внутренняя ошибка'}).` };
       render();
       return;
     }
@@ -511,18 +575,18 @@
       state.message = { level: 'warning', text: out.message };
     } else if (out.status === 'write-error') {
       state.phase = 'ready';
-      state.message = { level: 'error', text: `${out.writeError.message} (код ${out.writeError.code}). Комплект не создан, временные файлы удалены.` };
+      state.message = { level: 'error', text: `${out.writeError.message} (код ${out.writeError.code}). Каталог результата не создан, временные файлы удалены.` };
     } else if (out.status === 'conflict') {
       // Существующие каталоги не заменяются: повторная выгрузка создаст каталог с новым именем.
       state.phase = 'ready';
-      state.message = { level: 'warning', text: 'Комплект не записан: каталог с таким именем уже существует. Повторите выгрузку — будет создан новый каталог.' };
+      state.message = { level: 'warning', text: 'Результат не записан: каталог с таким именем уже существует. Повторите выгрузку — будет создан новый каталог.' };
     }
     render();
   }
 
   async function doCancel() {
     const ok = await api.cancel();
-    if (!ok) toast('Запись готового комплекта уже началась и будет завершена');
+    if (!ok) toast('Запись результата уже началась и будет завершена');
   }
 
   // ── Параметры ────────────────────────────────────────────────────────────
@@ -547,7 +611,18 @@
 
   function syncParamsVisibility() {
     const scenario = selectedScenario();
-    for (const fs of document.querySelectorAll('#dlg-params fieldset[data-scenario]')) fs.hidden = fs.dataset.scenario !== scenario;
+    const noPassport = dataOnly();
+    // Без паспорта имена файлов задаются всегда; у HTML-парсера с паспортом они фиксированы.
+    for (const fs of document.querySelectorAll('#dlg-params fieldset[data-scenario]')) {
+      fs.hidden = fs.dataset.scenario === 'manual' ? !noPassport && scenario !== 'manual' : fs.dataset.scenario !== scenario;
+    }
+    // Параметры, относящиеся к паспорту, недоступны, пока паспорт не выбран.
+    $('params-mode-note').hidden = !noPassport;
+    for (const node of document.querySelectorAll('#dlg-params [data-needs-passport]')) {
+      node.classList.toggle('is-off', noPassport);
+      if (node.tagName === 'FIELDSET') node.disabled = noPassport;
+      else for (const control of node.querySelectorAll('input, textarea, button, select')) control.disabled = noPassport;
+    }
     $('p-standard-hint').textContent =
       scenario === 'parser'
         ? 'Обязателен для импорта через HTML-парсер: подставляется в standardversion вместо значения 4.0 из книги.'
@@ -566,8 +641,14 @@
 
   function applyParams(event) {
     event.preventDefault();
-    const next = Object.assign({}, state.params, { scenario: selectedScenario() });
-    for (const [id, key] of Object.entries(PARAM_FIELDS)) next[key] = key === 'historyKeys' ? $(id).value.replace(/\r\n?/g, '\n') : $(id).value.trim();
+    // Недоступные без паспорта параметры не меняются: их значения сохраняются до выбора паспорта.
+    const locked = (node) => !!node.closest('[data-needs-passport]') && dataOnly();
+    const next = Object.assign({}, state.params);
+    if (!dataOnly()) next.scenario = selectedScenario();
+    for (const [id, key] of Object.entries(PARAM_FIELDS)) {
+      if (locked($(id))) continue;
+      next[key] = key === 'historyKeys' ? $(id).value.replace(/\r\n?/g, '\n') : $(id).value.trim();
+    }
     const changed = JSON.stringify(next) !== JSON.stringify(state.params);
     state.params = next;
     $('dlg-params').close();
@@ -625,6 +706,8 @@
         passportNodes.push(el('p', { class: 'panel-title', text: `Паспорт ${r.files.passport} (предпросмотр)` }));
         passportNodes.push(table([{ text: 'property', mono: true }, { text: 'value', pre: true }], pv.meta.slice(1)));
       }
+    } else if (r.mode === 'data') {
+      passportNodes.push(el('p', { class: 'note', text: 'Паспорт не выбран: meta.csv не формируется. Результат — файлы набора и структуры в форматах CSV, XML и JSON.' }));
     } else {
       passportNodes.push(el('p', { class: 'note note-warning', text: 'Паспорт не прочитан: см. вкладку «Проверка».' }));
     }
@@ -656,7 +739,8 @@
     // Структура
     const structNodes = [];
     if (pv.structure.length) {
-      structNodes.push(el('p', { class: 'note', text: `Файл структуры: ${r.files.structure || 'имя не определено'}. Полей: ${pv.structure.length}. Идентификаторы f001… используются в форматах XML и JSON.` }));
+      const structureNames = r.mode === 'data' ? r.outputs.filter((o) => o.role === 'structure').map((o) => o.name).join(', ') : r.files.structure;
+      structNodes.push(el('p', { class: 'note', text: `${r.mode === 'data' ? 'Файлы структуры' : 'Файл структуры'}: ${structureNames || 'имя не определено'}. Полей: ${pv.structure.length}. Идентификаторы f001… используются в форматах XML и JSON.` }));
       structNodes.push(
         table(
           [{ text: '№', num: true }, { text: 'Идентификатор', mono: true }, { text: 'Заголовок (russian description)', pre: true }, { text: 'English description', pre: true }, { text: 'Формат', mono: true }],
@@ -673,7 +757,7 @@
     const checkNodes = [
       el('p', {
         class: 'note' + (r.ok ? '' : ' note-warning'),
-        text: `${r.ok ? 'Ошибок нет.' : 'Ошибка: комплект не может быть сформирован.'} Сценарий: ${r.scenarioTitle}; формат: ${r.format.toUpperCase()}; записей: ${c.records === null ? '—' : c.records}; полей: ${c.fields === null ? '—' : c.fields}; ошибок: ${c.errors}; предупреждений: ${c.warnings}.`,
+        text: `${r.ok ? 'Ошибок нет.' : r.mode === 'data' ? 'Ошибка: файлы не могут быть сформированы.' : 'Ошибка: комплект не может быть сформирован.'} ${r.mode === 'data' ? `Режим: ${r.modeTitle}; форматы: ${r.formats.map((x) => x.toUpperCase()).join(', ')}` : `Сценарий: ${r.scenarioTitle}; формат: ${r.format.toUpperCase()}`}; записей: ${c.records === null ? '—' : c.records}; полей: ${c.fields === null ? '—' : c.fields}; ошибок: ${c.errors}; предупреждений: ${c.warnings}.`,
       }),
     ];
     if (r.labels && (r.labels.D || r.labels.S)) {
@@ -703,7 +787,7 @@
     checkNodes.push(r.diagnostics.length ? diagnosticsList(r.diagnostics) : el('p', { class: 'hint', text: 'Замечаний нет.' }));
     replace($('panel-check'), checkNodes);
 
-    selectTab(r.ok ? 'passport' : 'check');
+    selectTab(!r.ok ? 'check' : r.mode === 'data' ? 'data' : 'passport');
     $('dlg-details').showModal();
   }
 
@@ -711,6 +795,7 @@
 
   function bind() {
     $('btn-passport').addEventListener('click', () => chooseBook('passport'));
+    $('btn-passport-clear').addEventListener('click', clearPassport);
     $('btn-dataset').addEventListener('click', () => chooseBook('dataset'));
     for (const kind of ['passport', 'dataset']) {
       $(kind + '-sheet').addEventListener('change', (e) => {
