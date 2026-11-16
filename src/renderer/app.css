@@ -279,3 +279,25 @@ td.empty { color: #9aa2b0; font-style: italic; }
 .step.is-off .step-label, .step.is-off select { opacity: 0.55; }
 #dlg-params .is-off > legend, #dlg-params .is-off > label, #dlg-params .is-off .hint, #dlg-params .is-off .radio { opacity: 0.55; }
 #dlg-params #params-mode-note { margin-bottom: 1rem; }
+
+/* Шаблон набора данных: строка в шаге «Набор данных» */
+.template-row { margin-bottom: 0.625rem; }
+.template-note { margin: 0 0 0.625rem; font-size: 0.875rem; }
+.file-row + .hint, .sheet-row + .hint { margin-top: 0.5rem; }
+
+/* Редактор шаблона */
+.tpl-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+.tpl-toolbar .hint { margin: 0 0 0 0.25rem; }
+.tpl-status { margin: 0 0 0.75rem; }
+.tpl-wrap { max-height: 60vh; margin-bottom: 0.75rem; }
+.tpl-grid { width: auto; min-width: 100%; }
+.tpl-grid th, .tpl-grid td { padding: 0.25rem 0.375rem; vertical-align: middle; }
+.tpl-grid thead th { text-align: center; }
+.tpl-grid .tpl-rowhead { position: sticky; left: 0; z-index: 2; background: #f0f2f6; white-space: nowrap; min-width: 11rem; font-weight: 600; }
+.tpl-grid thead .tpl-rowhead { z-index: 3; }
+.tpl-grid .tpl-rowhead small { display: block; font-weight: 400; color: var(--muted); white-space: normal; max-width: 15rem; }
+.tpl-colhead { display: flex; align-items: center; justify-content: center; gap: 0.375rem; }
+.tpl-colhead .btn { min-height: 1.5rem; padding: 0 0.375rem; line-height: 1; }
+.tpl-grid td input[type="text"] { width: 13rem; min-height: 1.875rem; }
+.tpl-grid td.tpl-tail, .tpl-grid th.tpl-tail { width: 100%; background: #fff; border-right: 0; }
+.tpl-grid th.tpl-tail { background: #f0f2f6; text-align: left; }

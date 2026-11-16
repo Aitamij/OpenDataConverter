@@ -7,8 +7,13 @@
  *   node src/cli.js check  --passport П.xlsx --dataset Т.xlsx [параметры]
  *   node src/cli.js export --passport П.xlsx --dataset Т.xlsx --out ПАПКА [параметры]
  *
- * Без --passport формируются только файлы набора и структуры во всех трёх форматах (meta.csv нет);
- * действуют --data-name, --structure-name, --data-label, --structure-label, --text-columns.
+ * Шаблон набора данных обязателен:
+ *   --template К.xlsx            книга с листами CSV, JSON, XML; книга с одним листом читается как шаблон
+ *                                формата --template-format (по умолчанию — формат задания)
+ *   --template-csv К.xlsx        шаблон одного формата (также --template-json, --template-xml)
+ *
+ * Без --passport формируются только файлы набора и структуры в форматах, для которых заданы шаблоны
+ * (meta.csv нет); действуют --data-name, --structure-name, --data-label, --structure-label, --text-columns.
  *
  * Параметры: --format csv|xml|json, --scenario manual|parser, --passport-sheet, --dataset-sheet,
  *   --data-name, --structure-name, --base-url, --passport-url, --standard-url,
@@ -60,6 +65,21 @@ function jobFromArgs(a) {
   set(a['text-columns'], (v) => (job.textColumns = v));
   set(a['previous-structure'], (v) => (job.previousStructurePath = v));
   set(a['data-url-mode'], (v) => (job.dataUrlMode = v));
+  // Шаблоны набора данных: книга с листами CSV, JSON, XML либо отдельная книга на формат.
+  job.templates = job.templates || {};
+  const readTemplates = (file, fallbackFormat) => {
+    const res = core.readTemplateBook(file, { fallbackFormat });
+    if (!res.ok) throw new Error(`Шаблон не прочитан: ${res.error.message}`);
+    return res;
+  };
+  set(a.template, (v) => Object.assign(job.templates, readTemplates(v, a['template-format'] || job.format || 'csv').templates));
+  for (const format of ['csv', 'json', 'xml']) {
+    set(a[`template-${format}`], (v) => {
+      const res = readTemplates(v, format);
+      if (!res.templates[format]) throw new Error(`Шаблон не прочитан: в книге «${res.fileName}» нет листа ${format.toUpperCase()}`);
+      job.templates[format] = res.templates[format];
+    });
+  }
   return job;
 }
 

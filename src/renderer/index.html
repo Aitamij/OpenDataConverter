@@ -12,12 +12,17 @@
   <main class="content" id="content" tabindex="-1">
     <header class="page-head">
       <h1>Конвертер открытых данных</h1>
-      <p class="lead">Таблица и паспорт из книг ODS, XLS, XLSX — в комплект для публикации: паспорт meta.csv, набор, структура и отчёт о проверке. Без паспорта — только файлы набора и структуры в форматах CSV, XML и JSON.</p>
+      <p class="lead">Таблица и паспорт из книг ODS, XLS, XLSX — в комплект для публикации: паспорт meta.csv, набор, структура и отчёт о проверке. Наименования и имена полей берутся из шаблона набора данных. Без паспорта — только файлы набора и структуры в форматах, для которых заданы шаблоны.</p>
     </header>
 
     <section class="step" aria-labelledby="h-dataset">
       <div class="step-label"><span class="step-num" aria-hidden="true">1</span><h2 id="h-dataset">Набор данных</h2></div>
       <div class="step-body">
+        <div class="inline-row template-row">
+          <button type="button" class="btn" id="btn-template">Редактор шаблона…</button>
+          <span class="hint" id="template-summary" aria-live="polite"></span>
+        </div>
+        <p class="note note-warning template-note" id="template-note" role="note" hidden></p>
         <div class="file-row">
           <button type="button" class="btn" id="btn-dataset">Выбрать файл…</button>
           <div class="file-info" id="dataset-info" aria-live="polite"><span class="muted">Книга с таблицей записей не выбрана</span></div>
@@ -26,6 +31,7 @@
           <label for="dataset-sheet">Лист</label>
           <select id="dataset-sheet"></select>
         </div>
+        <p class="hint">Строка 1 книги — заголовки столбцов, записи — со строки 2. Наименования, описания и имена полей в файлах берутся из шаблона.</p>
       </div>
     </section>
 
@@ -41,7 +47,7 @@
           <label for="passport-sheet">Лист</label>
           <select id="passport-sheet"></select>
         </div>
-        <p class="hint" id="passport-hint">Необязательно. Без паспорта формируются только файлы набора и структуры — сразу в трёх форматах: CSV, XML и JSON. С паспортом формируется комплект с meta.csv в одном выбранном формате.</p>
+        <p class="hint" id="passport-hint">Необязательно. Без паспорта формируются только файлы набора и структуры — в тех форматах, для которых заданы шаблоны. С паспортом формируется комплект с meta.csv в одном выбранном формате; нужен шаблон этого формата.</p>
         <p class="note note-warning passport-note" id="passport-note" role="note" hidden></p>
       </div>
     </section>
@@ -205,6 +211,40 @@
     <footer class="dlg-foot">
       <button type="button" class="btn" id="params-cancel">Отмена</button>
       <button type="submit" class="btn btn-primary" id="params-apply">Применить</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- Редактор шаблона набора данных -->
+<dialog id="dlg-template" class="wide" aria-labelledby="dlg-template-title">
+  <form method="dialog" id="template-form" novalidate>
+    <header class="dlg-head">
+      <h2 id="dlg-template-title">Редактор шаблона набора данных</h2>
+      <div class="tabs" id="tpl-tabs" role="tablist" aria-label="Формат шаблона">
+        <button type="button" role="tab" id="tpl-tab-csv" aria-controls="tpl-panel" aria-selected="true">CSV</button>
+        <button type="button" role="tab" id="tpl-tab-json" aria-controls="tpl-panel" aria-selected="false" tabindex="-1">JSON</button>
+        <button type="button" role="tab" id="tpl-tab-xml" aria-controls="tpl-panel" aria-selected="false" tabindex="-1">XML</button>
+      </div>
+    </header>
+    <div class="dlg-body">
+      <p class="note" id="tpl-note"></p>
+      <div class="tpl-toolbar">
+        <button type="button" class="btn" id="tpl-add">+ Добавить столбец</button>
+        <button type="button" class="btn" id="tpl-load">Загрузить из таблицы…</button>
+        <button type="button" class="btn" id="tpl-save">Сохранить в таблицу…</button>
+        <button type="button" class="btn" id="tpl-clear">Очистить шаблон</button>
+        <span class="hint" id="tpl-count"></span>
+      </div>
+      <p class="status status-idle tpl-status" id="tpl-status" role="status" aria-live="polite" hidden></p>
+      <div class="table-wrap tpl-wrap" id="tpl-panel" role="tabpanel" tabindex="-1">
+        <table class="tpl-grid" id="tpl-grid"></table>
+      </div>
+      <p class="hint">Столбец шаблона соответствует столбцу набора данных: A — первый столбец книги. Вставка из буфера обмена заполняет несколько ячеек сразу: скопируйте диапазон в табличном редакторе и вставьте в первую ячейку. Enter — переход на строку ниже.</p>
+      <p class="hint">Книга шаблона: лист называется CSV, JSON или XML, столбцы — поля, строки — в том же порядке, что в редакторе. «Сохранить в таблицу» записывает все заполненные шаблоны в одну книгу, «Загрузить из таблицы» читает листы с этими именами; книга с другим именем листа загружается в открытую вкладку.</p>
+    </div>
+    <footer class="dlg-foot">
+      <button type="button" class="btn" id="tpl-cancel">Отмена</button>
+      <button type="submit" class="btn btn-primary" id="tpl-apply">Применить</button>
     </footer>
   </form>
 </dialog>

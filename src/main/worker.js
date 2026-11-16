@@ -24,6 +24,12 @@ async function run() {
   if (task.kind === 'inspect') {
     return core.inspectBook(task.path);
   }
+  if (task.kind === 'template-read') {
+    return core.readTemplateBook(task.path, { fallbackFormat: task.fallbackFormat });
+  }
+  if (task.kind === 'template-write') {
+    return core.writeTemplateBook(task.path, task.templates);
+  }
   if (task.kind === 'check') {
     const startedAt = new Date();
     const result = await core.runCheck(task.job, hooks);

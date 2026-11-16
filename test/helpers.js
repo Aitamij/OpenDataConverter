@@ -97,11 +97,28 @@ function snapshot(dir) {
   return out;
 }
 
+/** Шаблоны для контрольных книг с прежними именами полей f001, f002 и т. д. */
+let sampleTemplates;
+function withSampleTemplates(job) {
+  if (job.templates !== undefined) return job;
+  if (!sampleTemplates) {
+    const result = require('../src/core').readTemplateBook(sample('Шаблоны.xlsx'));
+    if (!result.ok) throw new Error(result.error.message);
+    sampleTemplates = result.templates;
+  }
+  return { ...job, templates: sampleTemplates };
+}
+
+function templatesFromRows(headers, descriptions) {
+  const names = headers.map(() => '');
+  return { csv: [headers, descriptions], json: [names, headers, descriptions], xml: [names, headers, descriptions] };
+}
+
 const BASE = 'https://example.ru/opendata/7701234567-szn/';
 const STANDARD_URL = 'https://example.ru/opendata/standard/4.0';
 
 module.exports = {
   FIXTURES, SAMPLES, CASES, BASE, STANDARD_URL,
   sample, caseFile, tmpDir, patchBook, makeBook, dateCell, textCell, numberCell, linkCell,
-  codes, errorCodes, find, sha, snapshot,
+  codes, errorCodes, find, sha, snapshot, withSampleTemplates, templatesFromRows,
 };

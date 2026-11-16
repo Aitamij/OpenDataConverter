@@ -38,6 +38,9 @@ function appRoot() {
   const XLSX = require(path.join(root, 'node_modules', 'xlsx'));
   log.push(`платформа=${process.platform} ${process.arch}; node=${process.versions.node}; electron=${process.versions.electron || 'нет'}; версия приложения=${core.APP_VERSION}`);
   log.push(`ядро: ${root}`);
+  const templateResult = core.readTemplateBook(path.join(samples, 'Шаблоны.xlsx'));
+  if (!templateResult.ok) throw new Error(templateResult.error.message);
+  const { templates } = templateResult;
   const sums = [];
   for (const format of ['csv', 'xml', 'json']) {
     // Паспорт из контрольной книги с нужным значением поля «Формат набора ОД».
@@ -48,7 +51,7 @@ function appRoot() {
     const out = path.join(outRoot, format);
     fs.rmSync(out, { recursive: true, force: true });
     fs.mkdirSync(out, { recursive: true });
-    const job = { format, scenario: 'manual', clockLabel: CLOCK_LABEL, passport: { path: passport }, dataset: { path: path.join(samples, 'Таблица.xlsx') } };
+    const job = { format, templates, scenario: 'manual', clockLabel: CLOCK_LABEL, passport: { path: passport }, dataset: { path: path.join(samples, 'Таблица.xlsx') } };
     if (format === 'csv') job.manual = { dataFileName: 'szn_dataset', structureFileName: 'szn_structure' };
     const res = await core.runExport(job, { outDir: out });
     if (res.status !== 'written') {
@@ -73,7 +76,7 @@ function appRoot() {
   const parserOut = path.join(outRoot, 'parser');
   fs.mkdirSync(parserOut, { recursive: true });
   const parser = await core.runExport({
-    format: 'csv', scenario: 'parser', clockLabel: CLOCK_LABEL, dataUrlMode: 'file',
+    format: 'csv', templates, scenario: 'parser', clockLabel: CLOCK_LABEL, dataUrlMode: 'file',
     standardUrl: 'https://example.ru/method.pdf', passport: { path: parserPassport },
     dataset: { path: path.join(samples, 'Таблица-10.xlsx') },
   }, { outDir: parserOut });
@@ -97,7 +100,7 @@ function appRoot() {
   const dataOut = path.join(outRoot, 'data-only');
   fs.rmSync(dataOut, { recursive: true, force: true });
   fs.mkdirSync(dataOut, { recursive: true });
-  const dataOnly = await core.runExport({ clockLabel: CLOCK_LABEL, dataset: { path: path.join(samples, 'Таблица.xlsx') } }, { outDir: dataOut });
+  const dataOnly = await core.runExport({ templates, clockLabel: CLOCK_LABEL, dataset: { path: path.join(samples, 'Таблица.xlsx') } }, { outDir: dataOut });
   if (dataOnly.status === 'written') {
     const names = fs.readdirSync(dataOnly.dir).sort();
     const expected = [
@@ -124,8 +127,23 @@ function appRoot() {
     log.push('без паспорта: ОШИБКА ' + JSON.stringify(dataOnly.result?.diagnostics));
   }
 
+  const single = await core.runExport({ templates: { csv: templates.csv }, clockLabel: CLOCK_LABEL,
+    dataset: { path: path.join(samples, 'Таблица.xls') },
+  }, { outDir: outRoot });
+  if (single.status === 'written') {
+    const expected = [`data-${CLOCK_LABEL}-structure-${CLOCK_LABEL}.csv`, `structure-${CLOCK_LABEL}.csv`, 'validation-report.txt'];
+    if (fs.readdirSync(single.dir).sort().join('\n') !== expected.join('\n')) failed = true;
+    for (const { name, sha256 } of single.files) {
+      if (name !== 'validation-report.txt') sums.push(`${sha256}  data-csv/${name}`);
+    }
+    log.push('без паспорта, только шаблон CSV: ' + expected.join(' '));
+  } else {
+    failed = true;
+    log.push('без паспорта, только шаблон CSV: ОШИБКА ' + JSON.stringify(single.result?.diagnostics));
+  }
+
   // Проверка 2 раздела 10: книги без изменений.
-  const bad = await core.runCheck({ format: 'csv', passport: { path: path.join(samples, 'Паспорт.xls') }, dataset: { path: path.join(samples, 'Таблица.ods') } });
+  const bad = await core.runCheck({ templates, format: 'csv', passport: { path: path.join(samples, 'Паспорт.xls') }, dataset: { path: path.join(samples, 'Таблица.ods') } });
   const found = bad.diagnostics.map((d) => `${d.code}@${d.cell}`).join(' ');
   log.push(`проверка 2: ${found}`);
   if (!/E211@N2/.test(found) || !/E403@P2/.test(found) || /E402@Q2/.test(found)) failed = true;

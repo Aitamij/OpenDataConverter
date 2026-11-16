@@ -90,7 +90,7 @@ async function main() {
     ['1 Набор данных', '2 Паспорт', '3 Формат набора']
   );
   assert.equal(await page.isDisabled('#format'), true, 'формат выбирается только с паспортом');
-  assert.match(await page.textContent('#format-hint'), /Доступен после выбора паспорта.*data-<D>-structure-<S> \(\.csv, \.xml, \.json\).*structure-<S> \(\.csv, \.xsd, \.json\)/);
+  assert.match(await page.textContent('#format-hint'), /Доступен после выбора паспорта.*не задан ни один/);
   assert.equal(await page.isVisible('#passport-hint'), true);
   assert.equal(await page.isVisible('#btn-passport-clear'), false);
   await shot('01-start');
@@ -103,13 +103,50 @@ async function main() {
   await page.waitForFunction(() => /лист «Паспорт»/.test(document.getElementById('passport-info').textContent));
   assert.equal(await page.isDisabled('#btn-check'), true, 'одного паспорта недостаточно');
   assert.equal(await page.isDisabled('#format'), false, 'с паспортом формат доступен');
-  assert.match(await page.textContent('#format-hint'), /data-<D>-structure-<S>\.csv.*structure-<S>\.csv/);
+  assert.match(await page.textContent('#format-hint'), /Шаблон формата CSV не задан/);
   assert.equal(await page.isVisible('#btn-passport-clear'), true);
   assert.equal(await page.isVisible('#passport-note'), true);
   assert.match(await page.textContent('#passport-note'), /H2.*актуальную версию/);
   await page.click('#btn-dataset');
   await page.waitForFunction(() => /лист «Таблица»/.test(document.getElementById('dataset-info').textContent));
   assert.equal(await page.getAttribute('#passport-info', 'title'), path.join(SAMPLES, 'Паспорт.xlsx'), 'полный путь в подсказке');
+  assert.equal(await page.isDisabled('#btn-check'), true, 'для проверки требуется шаблон');
+
+  step('редактор: добавление и удаление столбца, отмена, импорт трёх шаблонов и сохранение в ODS');
+  await page.click('#btn-template');
+  await page.waitForSelector('#dlg-template[open]');
+  const columns = page.locator('#tpl-grid [data-remove]');
+  const originalCount = await columns.count();
+  await page.click('#tpl-add');
+  assert.equal(await columns.count(), originalCount + 1);
+  await columns.last().click();
+  assert.equal(await columns.count(), originalCount);
+  await page.fill('#tpl-cell-0-0', 'Черновик');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'tpl-cell-1-0');
+  await page.click('#tpl-cancel');
+  assert.equal(await page.isDisabled('#btn-check'), true);
+
+  await page.click('#btn-template');
+  assert.equal(await page.inputValue('#tpl-cell-0-0'), '');
+  await setDialog([path.join(SAMPLES, 'Шаблоны.xlsx')]);
+  await page.click('#tpl-load');
+  await page.waitForFunction(() => /Загружено из книги/.test(document.getElementById('tpl-status').textContent));
+  for (const format of ['csv', 'json', 'xml']) {
+    await page.click('#tpl-tab-' + format);
+    assert.equal(await columns.count(), 12);
+    assert.equal(await page.locator('#tpl-grid tbody tr').count(), format === 'csv' ? 2 : 3);
+  }
+  await page.click('#tpl-tab-csv');
+  const templateFile = path.join(userData, 'Шаблоны из редактора.ods');
+  await setSaveDialog(templateFile);
+  await page.click('#tpl-save');
+  await page.waitForFunction(() => /Шаблон сохранён/.test(document.getElementById('tpl-status').textContent));
+  const templateResult = require('../src/core').readTemplateBook(templateFile);
+  assert.equal(templateResult.ok, true, templateResult.error?.message);
+  assert.deepEqual(templateResult.loaded, ['csv', 'json', 'xml']);
+  await shot('14-template-editor');
+  await page.click('#tpl-apply');
   assert.equal(await page.isDisabled('#btn-check'), false);
   await page.click('#btn-check');
   await page.waitForSelector('.status-error');
@@ -407,13 +444,13 @@ async function main() {
   }
 
   step('основной сценарий с клавиатуры: Tab и Enter, видимый фокус');
-  await page.focus('#btn-dataset');
+  await page.focus('#btn-template');
   const order = [];
   for (let i = 0; i < 9; i++) {
     order.push(await page.evaluate(() => document.activeElement.id));
     await page.keyboard.press('Tab');
   }
-  assert.deepEqual(order.slice(0, 6), ['btn-dataset', 'btn-passport', 'btn-passport-clear', 'format', 'out-dir', 'btn-out'], 'порядок обхода соответствует порядку работы');
+  assert.deepEqual(order.slice(0, 7), ['btn-template', 'btn-dataset', 'btn-passport', 'btn-passport-clear', 'format', 'out-dir', 'btn-out'], 'порядок обхода соответствует порядку работы');
   assert.ok(order.includes('btn-params'));
   await page.focus('#btn-check');
   const outline = await page.evaluate(() => {
@@ -430,6 +467,7 @@ async function main() {
   await page.waitForTimeout(300);
   const saved = JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8'));
   assert.equal(saved.format, 'json');
+  assert.deepEqual(saved.templates, templateResult.templates);
   assert.ok(!JSON.stringify(saved).includes('Паспорт'), 'пути источников в настройках не сохраняются');
 
   step('без паспорта: недоступны формат и параметры паспорта, формируются шесть файлов набора и структуры');
@@ -489,6 +527,43 @@ async function main() {
     'validation-report.txt',
   ].sort());
   fs.rmSync(dataOnlyDir, { recursive: true, force: true });
+
+  step('только шаблон CSV: экспорт двух файлов без паспорта и блокировка XML с паспортом');
+  await page.click('#btn-template');
+  for (const format of ['xml', 'json']) {
+    await page.click('#tpl-tab-' + format);
+    await page.click('#tpl-clear');
+  }
+  await page.click('#tpl-apply');
+  assert.equal(await page.isDisabled('#btn-export'), true, 'изменение шаблона сбрасывает проверку');
+  await page.click('#btn-check');
+  await waitReady();
+  await waitIdle();
+  assert.equal(await page.$$eval('#result-files li', items => items.length), 3);
+  fs.mkdirSync(dataOnlyDir);
+  await page.fill('#out-dir', dataOnlyDir);
+  await waitExportAvailable();
+  await page.click('#btn-export');
+  await page.waitForFunction(() => /Файлы набора и структуры сформированы/.test(document.getElementById('result-status').textContent));
+  await waitIdle();
+  const [csvOnly] = fs.readdirSync(dataOnlyDir);
+  assert.deepEqual(fs.readdirSync(path.join(dataOnlyDir, csvOnly)).sort(), [
+    `columns-${STRUCTURE_LABEL}.csv`, `services-${DATA_LABEL}-columns-${STRUCTURE_LABEL}.csv`, 'validation-report.txt',
+  ]);
+  fs.rmSync(dataOnlyDir, { recursive: true, force: true });
+  await setDialog([path.join(SAMPLES, 'Паспорт-ручной.xlsx')]);
+  await page.click('#btn-passport');
+  await page.waitForFunction(() => /Паспорт-ручной\.xlsx — лист/.test(document.getElementById('passport-info').textContent));
+  await page.selectOption('#format', 'xml');
+  assert.equal(await page.isDisabled('#btn-check'), true);
+  assert.match(await page.textContent('#format-hint'), /Шаблон формата XML не задан/);
+  await page.selectOption('#format', 'json');
+  await page.click('#btn-template');
+  await setDialog([templateFile]);
+  await page.click('#tpl-load');
+  await page.waitForFunction(() => /Загружено из книги/.test(document.getElementById('tpl-status').textContent));
+  await page.click('#tpl-apply');
+  assert.equal(await page.isDisabled('#btn-check'), false);
 
   step('после возврата паспорта восстанавливаются формат и параметры публикации, проверка сбрасывается');
   await setDialog([path.join(SAMPLES, 'Паспорт-парсер.xlsx')]);

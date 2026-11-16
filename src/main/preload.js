@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('odc', {
   chooseStructureFile: invoke('dialog:structure'),
   saveReport: invoke('dialog:save-report'),
   inspectBook: invoke('book:inspect'),
+  loadTemplate: invoke('template:load'),
+  saveTemplate: invoke('template:save'),
   check: invoke('job:check'),
   exportKit: invoke('job:export'),
   cancel: invoke('job:cancel'),

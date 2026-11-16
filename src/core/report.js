@@ -62,7 +62,7 @@ function buildReport({ result, run, kitFiles }) {
   L.push('[Параметры]');
   if (dataOnly) {
     L.push('Режим: только набор и структура (паспорт не выбран)');
-    L.push(`Форматы: ${result.formats.map((f) => f.toUpperCase()).join(', ')}`);
+    L.push(`Форматы: ${result.formats.length ? result.formats.map((f) => f.toUpperCase()).join(', ') : 'не определены — не задан ни один шаблон'}`);
   } else {
     L.push(`Сценарий подготовки: ${SCENARIO_TITLE[s.scenario]}`);
     L.push(`Формат набора: ${s.format.toUpperCase()}`);
@@ -86,6 +86,11 @@ function buildReport({ result, run, kitFiles }) {
   L.push(`Метка версии данных (D): ${result.labels.D || 'не определена'}${labelSource('D')}`);
   L.push(`Метка версии структуры (S): ${result.labels.S || 'не определена'}${labelSource('S')}`);
   L.push(`Текстовые столбцы: ${s.textColumns || 'не заданы'}`);
+  if (result.templates) {
+    // Наименования, описания и имена полей берутся из шаблона набора данных каждого формата.
+    const list = ['csv', 'xml', 'json'].map((f) => `${f.toUpperCase()} — ${result.templates[f].set ? `полей: ${result.templates[f].fields}` : 'не задан'}`);
+    L.push(`Шаблоны набора данных: ${list.join('; ')}`);
+  }
   if (!dataOnly && s.historyKeys.trim()) {
     L.push('Исторические версии:');
     for (const line of s.historyKeys.split('\n')) if (line.trim()) L.push('  ' + line.trim());

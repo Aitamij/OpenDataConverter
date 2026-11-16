@@ -2,8 +2,11 @@
 /**
  * Разбор листа набора данных (раздел 2 ТЗ).
  *
- * Строка 1 — русские заголовки, строка 2 — английские описания тех же столбцов,
- * записи начинаются со строки 3. Все поля описываются как string.
+ * Строка 1 — заголовки столбцов, записи начинаются со строки 2. Все поля описываются как string.
+ *
+ * Наименования, описания и имена полей в файлах набора и структуры берутся из шаблона набора
+ * данных (template.js). Заголовки строки 1 определяют число столбцов и сверяются с шаблоном;
+ * пустой или повторяющийся заголовок здесь не ошибка — расхождение с шаблоном даёт предупреждение.
  */
 
 const { normalizeHeader, cellAddr, colName, colIndex } = require('./values');
@@ -28,8 +31,10 @@ function parseTextColumnsSpec(spec) {
 /**
  * @param {import('./sheet-model').SheetModel} model
  * @param {object} ctx { diag, book, sheet }
- * @param {object} opts { textColumns: string }
- * @returns {{headers:string[], descriptions:string[], rows:string[][], rowNumbers:number[], ncols:number}|null}
+ * @param {object} opts { textColumns: string, templateHeaders: string[][] }
+ *   templateHeaders — наименования полей из шаблонов: фрагмент заголовка в настройке текстовых
+ *   столбцов ищется и в заголовках набора, и в наименованиях шаблонов.
+ * @returns {{headers:string[], rows:string[][], rowNumbers:number[], ncols:number}|null}
  */
 function readDatasetSheet(model, ctx, opts) {
   const { diag } = ctx;
@@ -41,32 +46,19 @@ function readDatasetSheet(model, ctx, opts) {
   for (const [c, cell] of model.rowCells(0)) {
     if (normalizeHeader(cell.text) !== '') ncols = Math.max(ncols, c + 1);
   }
-  if (ncols === 0 || model.lastRow < 1) {
-    diag.add('E312', where('', 'строки 1 и 2'));
-    if (ncols === 0) return null;
+  if (ncols === 0) {
+    diag.add('E312', where('', 'строка 1'));
+    return null;
   }
 
   const headers = [];
-  const descriptions = [];
-  const firstByNorm = new Map();
   for (let c = 0; c < ncols; c++) {
     const hCell = model.get(0, c);
-    const hText = hCell ? hCell.text : '';
-    const norm = normalizeHeader(hText);
-    headers.push(hText);
-    if (norm === '') {
-      diag.add('E301', where(cellAddr(0, c)));
-    } else if (firstByNorm.has(norm)) {
-      diag.add('E302', where(cellAddr(0, c)), `«${hText.trim()}» совпадает с заголовком в ${cellAddr(0, firstByNorm.get(norm))}`);
-    } else {
-      firstByNorm.set(norm, c);
-      if (hText !== hText.trim() || /[\r\n]/.test(hText)) diag.add('W309', where(cellAddr(0, c)), `«${hText.trim().replace(/\s+/g, ' ')}»`);
-    }
-    const dCell = model.get(1, c);
-    const dText = dCell ? dCell.text : '';
-    descriptions.push(dText);
-    if (dText.trim() === '') diag.add('E303', where(cellAddr(1, c)), `столбец «${hText.trim()}»`);
+    headers.push(hCell ? hCell.text : '');
   }
+  // Название столбца в сообщениях: заголовок набора, а если он пуст — буква столбца.
+  const columnTitle = (c) => headers[c].trim() || colName(c);
+  const extraHeaders = (opts.templateHeaders || []).filter((list) => Array.isArray(list));
 
   // Текстовые столбцы.
   const textCols = new Set();
@@ -76,7 +68,8 @@ function readDatasetSheet(model, ctx, opts) {
       else diag.add('W310', { rule: 'Параметры: текстовые столбцы' }, `столбец ${item.text} находится за пределами шапки (A–${colName(ncols - 1)})`);
     } else {
       for (let c = 0; c < ncols; c++) {
-        if (item.norm !== '' && normalizeHeader(headers[c]).includes(item.norm)) textCols.add(c);
+        if (item.norm === '') continue;
+        if (normalizeHeader(headers[c]).includes(item.norm) || extraHeaders.some((list) => normalizeHeader(list[c]).includes(item.norm))) textCols.add(c);
       }
     }
   }
@@ -94,7 +87,7 @@ function readDatasetSheet(model, ctx, opts) {
         hasInside = true;
       }
     }
-    if (r < 2) continue;
+    if (r < 1) continue;
     if (!hasInside) {
       emptyRowsInside.push(r);
       continue;
@@ -104,10 +97,10 @@ function readDatasetSheet(model, ctx, opts) {
       if (c >= ncols) continue;
       record[c] = cell.text;
       if (textCols.has(c) && cell.t !== 's') {
-        diag.add('E306', where(cellAddr(r, c)), `в столбце «${headers[c].trim()}» значение ${cell.text} сохранено не как текст`);
+        diag.add('E306', where(cellAddr(r, c)), `в столбце «${columnTitle(c)}» значение ${cell.text} сохранено не как текст`);
       } else if (cell.t === 'n' && typeof cell.num === 'number' && Math.abs(cell.num) >= 1e15) {
         // Табличные редакторы хранят не более 15 значащих цифр: длинный код, введённый числом, уже мог быть округлён.
-        diag.add('W313', where(cellAddr(r, c)), `в столбце «${headers[c].trim()}» число ${cell.text}`);
+        diag.add('W313', where(cellAddr(r, c)), `в столбце «${columnTitle(c)}» число ${cell.text}`);
       }
     }
     rows.push(record);
@@ -118,7 +111,7 @@ function readDatasetSheet(model, ctx, opts) {
     if (r < lastRecordRow) diag.add('W305', where(`${r + 1}:${r + 1}`), `строка ${r + 1}`);
   }
 
-  return { headers, descriptions, rows, rowNumbers, ncols, textColumns: Array.from(textCols).sort((a, b) => a - b) };
+  return { headers, rows, rowNumbers, ncols, textColumns: Array.from(textCols).sort((a, b) => a - b) };
 }
 
 function short(s) {

@@ -30,7 +30,25 @@ let lastDialogDir = null;
 
 // ── Настройки пользователя ───────────────────────────────────────────────
 
-const SETTINGS_DEFAULTS = { format: 'csv', scenario: 'manual', textColumns: 'КЛАДР', standardUrl: '', window: null };
+const SETTINGS_DEFAULTS = { format: 'csv', scenario: 'manual', textColumns: 'КЛАДР', standardUrl: '', templates: { csv: [], json: [], xml: [] }, window: null };
+
+/**
+ * Шаблоны набора данных из настроек или из окна: по формату — строки таблицы шаблона
+ * (CSV — 2 строки, JSON и XML — 3), ячейки — текст. Полная проверка выполняется ядром при проверке задания.
+ */
+const TEMPLATE_ROW_COUNT = { csv: 2, json: 3, xml: 3 };
+function sanitizeTemplates(raw) {
+  const out = {};
+  for (const [format, nrows] of Object.entries(TEMPLATE_ROW_COUNT)) {
+    const rows = raw && Array.isArray(raw[format]) ? raw[format] : [];
+    out[format] = [];
+    for (let r = 0; r < nrows; r++) {
+      const row = Array.isArray(rows[r]) ? rows[r].slice(0, 500) : [];
+      out[format].push(row.map((v) => (typeof v === 'string' ? v.slice(0, 2000) : '')));
+    }
+  }
+  return out;
+}
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 let settings = Object.assign({}, SETTINGS_DEFAULTS);
 
@@ -42,6 +60,7 @@ function loadSettings() {
       if (['manual', 'parser'].includes(raw.scenario)) settings.scenario = raw.scenario;
       if (typeof raw.textColumns === 'string') settings.textColumns = raw.textColumns.slice(0, 500);
       if (typeof raw.standardUrl === 'string') settings.standardUrl = raw.standardUrl.slice(0, 500);
+      if (raw.templates && typeof raw.templates === 'object') settings.templates = sanitizeTemplates(raw.templates);
       const w = raw.window;
       if (w && [w.width, w.height].every((n) => Number.isFinite(n) && n >= 480 && n <= 10000)) settings.window = w;
     }
@@ -293,13 +312,14 @@ function openHelpWindow(file) {
 function registerIpc() {
   ipcMain.handle('app:info', () => ({ version: pkg.version, platform: process.platform, title: APP_TITLE }));
 
-  ipcMain.handle('settings:get', () => ({ format: settings.format, scenario: settings.scenario, textColumns: settings.textColumns, standardUrl: settings.standardUrl }));
+  ipcMain.handle('settings:get', () => ({ format: settings.format, scenario: settings.scenario, textColumns: settings.textColumns, standardUrl: settings.standardUrl, templates: settings.templates }));
   ipcMain.handle('settings:save', (_e, patch) => {
     if (patch && typeof patch === 'object') {
       if (['csv', 'xml', 'json'].includes(patch.format)) settings.format = patch.format;
       if (['manual', 'parser'].includes(patch.scenario)) settings.scenario = patch.scenario;
       if (typeof patch.textColumns === 'string') settings.textColumns = patch.textColumns.slice(0, 500);
       if (typeof patch.standardUrl === 'string') settings.standardUrl = patch.standardUrl.slice(0, 500);
+      if (patch.templates && typeof patch.templates === 'object') settings.templates = sanitizeTemplates(patch.templates);
       saveSettings();
     }
     return true;
@@ -373,6 +393,42 @@ function registerIpc() {
     });
     const picked = buttons[res.response];
     return picked === 'Заменить прежний комплект' ? 'replace' : picked === 'Выбрать другую папку' ? 'folder' : 'cancel';
+  });
+
+  // ── Шаблон набора данных: загрузка из книги и сохранение в книгу ─────────
+  ipcMain.handle('template:load', async (_e, fallbackFormat) => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Загрузить шаблон набора данных',
+      defaultPath: lastDialogDir || undefined,
+      properties: ['openFile'],
+      filters: [
+        { name: 'Книги ODS, XLS, XLSX', extensions: ['ods', 'xls', 'xlsx'] },
+        { name: 'Все файлы', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths.length) return null;
+    const filePath = res.filePaths[0];
+    lastDialogDir = path.dirname(filePath);
+    const done = await runWorker({ kind: 'template-read', path: filePath, fallbackFormat: String(fallbackFormat || 'csv') }, { exclusive: false });
+    if (done.status === 'done') return done.payload;
+    return { ok: false, fileName: path.basename(filePath), error: { code: 'E105', message: done.message || 'книга не прочитана' } };
+  });
+
+  ipcMain.handle('template:save', async (_e, templates) => {
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Сохранить шаблон набора данных',
+      defaultPath: path.join(lastDialogDir || app.getPath('documents'), 'Шаблон набора данных.xlsx'),
+      filters: [
+        { name: 'Книга XLSX', extensions: ['xlsx'] },
+        { name: 'Книга ODS', extensions: ['ods'] },
+        { name: 'Книга XLS', extensions: ['xls'] },
+      ],
+    });
+    if (res.canceled || !res.filePath) return { saved: false };
+    lastDialogDir = path.dirname(res.filePath);
+    const done = await runWorker({ kind: 'template-write', path: res.filePath, templates: sanitizeTemplates(templates) }, { exclusive: false });
+    if (done.status === 'done' && done.payload.ok) return { saved: true, path: done.payload.path, formats: done.payload.saved };
+    return { saved: false, error: `Не удалось сохранить шаблон: ${done.status === 'done' ? done.payload.error : done.message || 'внутренняя ошибка'}` };
   });
 
   ipcMain.handle('book:inspect', async (_e, filePath) => {

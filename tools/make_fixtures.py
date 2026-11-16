@@ -158,14 +158,25 @@ def dataset_book(rows=None, headers=None):
     ws.title = "Таблица"
     headers = headers or DATASET_HEADERS
     rows = DATASET_ROWS if rows is None else rows
-    for i, (ru, en) in enumerate(headers, start=1):
+    for i, (ru, _) in enumerate(headers, start=1):
         c = put(ws, 1, i, ru)
         c.font = Font(bold=True)
-        put(ws, 2, i, en)
         ws.column_dimensions[c.column_letter].width = 24
-    for r, row in enumerate(rows, start=3):
+    for r, row in enumerate(rows, start=2):
         for i, v in enumerate(row, start=1):
             put(ws, r, i, v)
+    return wb
+
+
+def template_book(headers):
+    wb = Workbook()
+    wb.remove(wb.active)
+    for fmt in ('CSV', 'JSON', 'XML'):
+        ws = wb.create_sheet(fmt)
+        title_row = 1 if fmt == 'CSV' else 2
+        for i, (ru, en) in enumerate(headers, start=1):
+            put(ws, title_row, i, ru)
+            put(ws, title_row + 1, i, en)
     return wb
 
 
@@ -192,6 +203,7 @@ def convert_all(folder):
 def build_samples():
     save(passport_book(), SAMPLES, "Паспорт")
     save(dataset_book(), SAMPLES, "Таблица")
+    save(template_book(DATASET_HEADERS), SAMPLES, "Шаблоны")
     # Копия паспорта для ручной загрузки (проверка 3): исправлена N2, очищены H2, P2 и Q2.
     values = list(PASSPORT_VALUES)
     values[13] = dt.date(2024, 12, 31)
@@ -216,11 +228,10 @@ def build_cases():
     # Несколько подходящих листов и скрытый лист.
     wb = dataset_book()
     ws2 = wb.create_sheet("Архив")
-    for i, (ru, en) in enumerate(DATASET_HEADERS[:3], start=1):
+    for i, (ru, _) in enumerate(DATASET_HEADERS[:3], start=1):
         put(ws2, 1, i, ru)
-        put(ws2, 2, i, en)
-    put(ws2, 3, 1, "Архивная запись")
-    put(ws2, 4, 1, "Архивная запись 2")
+    put(ws2, 2, 1, "Архивная запись")
+    put(ws2, 3, 1, "Архивная запись 2")
     ws3 = wb.create_sheet("Служебный")
     put(ws3, 1, 1, "скрытые данные")
     ws3.sheet_state = "hidden"
@@ -241,23 +252,23 @@ def build_cases():
 
     # Объединение ячеек в записях.
     wb = dataset_book()
-    wb.active.merge_cells("B4:C4")
+    wb.active.merge_cells("B3:C3")
     save(wb, CASES, "merged")
 
     # Формула.
     wb = dataset_book()
-    wb.active["J5"] = "=J3+J4"
+    wb.active["J4"] = "=J2+J3"
     save(wb, CASES, "formula")
 
     # Числовой КЛАДР.
     wb = dataset_book()
-    wb.active["G4"].value = 2900000100000
-    wb.active["G4"].number_format = "0"
+    wb.active["G3"].value = 2900000100000
+    wb.active["G3"].number_format = "0"
     save(wb, CASES, "numeric_kladr")
 
     # Скрытая строка и скрытый столбец с данными.
     wb = dataset_book()
-    wb.active.row_dimensions[5].hidden = True
+    wb.active.row_dimensions[4].hidden = True
     save(wb, CASES, "hidden_row")
     wb = dataset_book()
     wb.active.column_dimensions["D"].hidden = True
@@ -265,7 +276,7 @@ def build_cases():
 
     # Значение за пределами шапки и пустая строка внутри записей.
     wb = dataset_book()
-    put(wb.active, 4, 14, "лишнее значение")
+    put(wb.active, 3, 14, "лишнее значение")
     save(wb, CASES, "beyond_header")
     rows = DATASET_ROWS[:2] + [[None] * 12] + DATASET_ROWS[2:]
     save(dataset_book(rows), CASES, "empty_row_inside")
@@ -295,6 +306,7 @@ def build_cases():
         ["Ёжик & <тег> — «ёлочки»", 99999999999, 3.14159265358979, False, dt.date(2024, 12, 31), dt.datetime(2024, 12, 31, 23, 59, 59), dt.time(12, 0, 0), "1.50"],
     ]
     save(dataset_book(typed_rows, typed_headers), CASES, "typed_values")
+    save(template_book(typed_headers), CASES, "typed_templates")
 
 
 def build_protected():

@@ -10,6 +10,7 @@ const { Diagnostics } = require('./diagnostics');
 const { openWorkbook, suitableSheets, fileSha256, BookError, SUPPORTED_EXT } = require('./workbook');
 const { PASSPORT_FIELDS, readPassportSheet, validatePassport } = require('./passport');
 const { readDatasetSheet } = require('./dataset');
+const template = require('./template');
 const { planPublication, planDataFiles, needsClock, isValidLabel, templateFileNames, STRUCTURE_EXT_OF, DEFAULT_BASE_NAMES, PASSPORT_FILE, REPORT_FILE } = require('./publication');
 const { currentTime, labelFromDate } = require('./clock');
 const serialize = require('./serialize');
@@ -35,7 +36,10 @@ function jobMode(settings) {
   return settings.passport.path === '' ? MODE_DATA : MODE_KIT;
 }
 
-/** Тексты файла набора и файла структуры в заданном формате. */
+/**
+ * Тексты файла набора и файла структуры в заданном формате.
+ * @param {object} dataset набор по шаблону формата (template.applyTemplates)
+ */
 function serializeDataset(dataset, format) {
   if (format === 'csv') return { data: serialize.datasetCsv(dataset), structure: serialize.structureCsv(dataset) };
   if (format === 'xml') return { data: serialize.datasetXml(dataset), structure: serialize.structureXsd(dataset) };
@@ -59,6 +63,8 @@ function normalizeJob(job) {
     scenario: SCENARIOS.includes(j.scenario) ? j.scenario : 'manual',
     passport: { path: str(j.passport && j.passport.path), sheet: str(j.passport && j.passport.sheet) },
     dataset: { path: str(j.dataset && j.dataset.path), sheet: str(j.dataset && j.dataset.sheet) },
+    // Шаблоны набора данных по форматам: наименования, описания и имена полей (template.js).
+    templates: template.normalizeTemplates(j.templates),
     textColumns: j.textColumns === undefined ? DEFAULT_TEXT_COLUMNS : str(j.textColumns).trim(),
     manual: { dataFileName: str(manual.dataFileName).trim(), structureFileName: str(manual.structureFileName).trim() },
     baseUrl: str(j.baseUrl).trim(),
@@ -178,12 +184,19 @@ async function runCheck(job, hooks = {}) {
     plan = planPublication({ passport, meta, dates, settings, format, ctx: pCtx, clock });
   }
 
+  // Шаблон выбранного формата обязателен: из него берутся наименования и имена полей.
+  stage('Проверка шаблона набора данных');
+  const spec = template.validateTemplate(format, settings.templates[format], diag);
+  if (!spec) diag.add('E601', { rule: 'Шаблон набора данных' }, `формат ${format.toUpperCase()}: для конвертации с паспортом нужен шаблон выбранного формата`);
+
   let dataset = null;
+  let views = {};
   const dCtx = { diag, book: dSrc.fileName, sheet: dSrc.sheet };
   if (dSrc.model) {
     stage('Проверка набора данных');
-    dataset = readDatasetSheet(dSrc.model, dCtx, { textColumns: settings.textColumns });
+    dataset = readDatasetSheet(dSrc.model, dCtx, { textColumns: settings.textColumns, templateHeaders: spec ? [spec.headers] : [] });
     if (dataset) {
+      if (spec) views = template.applyTemplates(dataset, [spec], dCtx);
       const minRecords = MIN_RECORDS[settings.scenario];
       if (dataset.rows.length < minRecords) {
         const basis = settings.scenario === 'parser' ? '§ 6.3.2.2 методических рекомендаций' : 'правило конвертера на основе § 6.2.3 методических рекомендаций';
@@ -201,9 +214,10 @@ async function runCheck(job, hooks = {}) {
   const fileNames = plan ? plan.fileNames : { passport: PASSPORT_FILE, data: null, structure: null, report: REPORT_FILE };
   let artifacts = null;
   let structureText = null;
-  if (dataset) {
+  const view = views[format] || null; // набор с наименованиями и именами полей из шаблона
+  if (view) {
     stage('Формирование файлов набора и структуры');
-    const texts = serializeDataset(dataset, format);
+    const texts = serializeDataset(view, format);
     const dataText = texts.data;
     structureText = texts.structure;
     checkPreviousStructure(settings, plan, structureText, diag);
@@ -217,7 +231,7 @@ async function runCheck(job, hooks = {}) {
       stage('Контрольное чтение сформированных файлов');
       const ok = await verifyArtifacts({
         format,
-        dataset,
+        dataset: view,
         metaRows: rows,
         buffers,
         names: fileNames,
@@ -258,7 +272,8 @@ async function runCheck(job, hooks = {}) {
     dataUrlChoice: plan ? plan.dataUrlChoice : null,
     baseNames: plan ? plan.baseNames : DEFAULT_BASE_NAMES,
     clock: plan ? plan.clock : null,
-    notes: plan ? plan.notes : [],
+    notes: (plan ? plan.notes : []).concat(templateNotes([spec])),
+    templates: templateSummary(settings.templates),
     registry: {
       identifier: meta.identifier || '',
       title: meta.title || '',
@@ -269,14 +284,34 @@ async function runCheck(job, hooks = {}) {
       passport: { path: pSrc.path, fileName: pSrc.fileName, sheet: pSrc.sheet, kind: pSrc.kind, sha256: pSrc.sha256 },
       dataset: { path: dSrc.path, fileName: dSrc.fileName, sheet: dSrc.sheet, kind: dSrc.kind, sha256: dSrc.sha256 },
     },
-    preview: buildPreview(passport, meta, plan, dataset),
+    preview: buildPreview(passport, meta, plan, dataset, views, [format]),
   };
   Object.defineProperty(result, 'artifacts', { value: artifacts, enumerable: false });
   return result;
 }
 
+/** Сведения о шаблонах для окна и отчёта: какие заданы и сколько в них полей. */
+function templateSummary(templates) {
+  const out = {};
+  for (const format of template.TEMPLATE_FORMATS) out[format] = { set: template.isTemplateSet(templates[format]), fields: template.templateFieldCount(templates[format]) };
+  return out;
+}
+
+/** Примечания об именах полей, не заданных в шаблоне. */
+function templateNotes(specs) {
+  const notes = [];
+  for (const spec of specs) {
+    if (!spec || spec.format === 'csv' || spec.defaultIds === 0) continue;
+    const title = spec.format.toUpperCase();
+    notes.push(spec.defaultIds === spec.ncols
+      ? `Имена полей в шаблоне ${title} не заданы: использованы ${spec.ids[0]}…${spec.ids[spec.ncols - 1]}.`
+      : `Имена части полей в шаблоне ${title} не заданы (${spec.defaultIds} из ${spec.ncols}): для них использованы имена вида ${serialize.fieldIds(spec.ncols)[0]}.`);
+  }
+  return notes;
+}
+
 /**
- * Проверка без паспорта: файлы набора и структуры во всех форматах.
+ * Проверка без паспорта: файлы набора и структуры в форматах, для которых заданы шаблоны.
  *
  * Действуют только параметры набора: основы имён файлов, метки версий и текстовые столбцы.
  * Сценарий, адреса публикации, версия методических рекомендаций, исторические версии и файл
@@ -286,7 +321,11 @@ async function runCheck(job, hooks = {}) {
  */
 async function runDataCheck(jobSettings, diag, stage, hooks) {
   const settings = Object.assign({}, jobSettings, { scenario: 'manual' });
-  const formats = FORMATS.slice();
+  // Формируются только форматы с заданными шаблонами: один шаблон — два файла, три шаблона — шесть.
+  const formats = template.templateFormats(settings.templates, FORMATS);
+  stage('Проверка шаблонов набора данных');
+  const specs = formats.map((format) => template.validateTemplate(format, settings.templates[format], diag));
+  if (formats.length === 0) diag.add('E601', { rule: 'Шаблон набора данных' }, 'ни для одного формата: без паспорта файлы формируются в форматах, для которых заданы шаблоны');
 
   stage('Чтение книги набора данных');
   const dSrc = loadSource(settings.dataset, 'Набор данных', diag);
@@ -302,11 +341,13 @@ async function runDataCheck(jobSettings, diag, stage, hooks) {
   const plan = planDataFiles({ settings, clock, diag, formats });
 
   let dataset = null;
+  let views = {};
   const dCtx = { diag, book: dSrc.fileName, sheet: dSrc.sheet };
   if (dSrc.model) {
     stage('Проверка набора данных');
-    dataset = readDatasetSheet(dSrc.model, dCtx, { textColumns: settings.textColumns });
+    dataset = readDatasetSheet(dSrc.model, dCtx, { textColumns: settings.textColumns, templateHeaders: specs.map((spec) => spec.headers) });
     if (dataset) {
+      if (specs.length) views = template.applyTemplates(dataset, specs, dCtx);
       const minRecords = MIN_RECORDS.manual;
       if (dataset.rows.length < minRecords) {
         diag.add('E307', { book: dSrc.fileName, sheet: dSrc.sheet, rule: `минимум записей: ${minRecords}` }, `записей ${dataset.rows.length}, требуется не менее ${minRecords} (правило конвертера на основе § 6.2.3 методических рекомендаций)`);
@@ -314,7 +355,7 @@ async function runDataCheck(jobSettings, diag, stage, hooks) {
       if (dataset.ncols < MIN_FIELDS) {
         diag.add('E308', { book: dSrc.fileName, sheet: dSrc.sheet, rule: `минимум полей: ${MIN_FIELDS}` }, `полей ${dataset.ncols}`);
       }
-      checkXmlCharacters(dataset, dCtx); // файл XML формируется всегда
+      if (formats.includes('xml')) checkXmlCharacters(dataset, dCtx);
     }
   }
 
@@ -327,17 +368,17 @@ async function runDataCheck(jobSettings, diag, stage, hooks) {
   }
 
   let artifacts = null;
-  if (dataset && !diag.hasErrors() && outputs.length === formats.length * 2) {
+  if (dataset && formats.length > 0 && !diag.hasErrors() && outputs.length === formats.length * 2 && formats.every((format) => views[format])) {
     stage('Формирование файлов набора и структуры');
     const built = {};
     let ok = true;
     for (const format of formats) {
-      const texts = serializeDataset(dataset, format);
+      const texts = serializeDataset(views[format], format);
       const buffers = { data: Buffer.from(texts.data, 'utf8'), structure: Buffer.from(texts.structure, 'utf8') };
       stage(`Контрольное чтение сформированных файлов: ${format.toUpperCase()}`);
       const verified = await verifyArtifacts({
         format,
-        dataset,
+        dataset: views[format],
         metaRows: null,
         buffers,
         names: plan.fileNames[format],
@@ -377,13 +418,14 @@ async function runDataCheck(jobSettings, diag, stage, hooks) {
     dataUrlChoice: null,
     baseNames: plan.baseNames || DEFAULT_BASE_NAMES,
     clock: plan.clock,
-    notes: plan.notes,
+    notes: plan.notes.concat(templateNotes(specs)),
+    templates: templateSummary(settings.templates),
     registry: { identifier: '', title: '', url: '', format: '' },
     sources: {
       passport: null,
       dataset: { path: dSrc.path, fileName: dSrc.fileName, sheet: dSrc.sheet, kind: dSrc.kind, sha256: dSrc.sha256 },
     },
-    preview: buildPreview(null, {}, null, dataset),
+    preview: buildPreview(null, {}, null, dataset, views, formats),
   };
   Object.defineProperty(result, 'artifacts', { value: artifacts, enumerable: false });
   return result;
@@ -398,8 +440,7 @@ function checkXmlCharacters(dataset, ctx) {
       ctx.diag.add('E116', { book: ctx.book, sheet: ctx.sheet, cell }, `символ U+${cp.toString(16).toUpperCase().padStart(4, '0')} нельзя записать в XML 1.0`);
     }
   };
-  dataset.headers.forEach((h, c) => report(h, cellAddr(0, c)));
-  dataset.descriptions.forEach((d, c) => report(d, cellAddr(1, c)));
+  // Наименования и описания полей проверяются в шаблоне XML; здесь — только значения записей.
   dataset.rows.forEach((row, i) => row.forEach((v, c) => report(v, cellAddr(dataset.rowNumbers[i], c))));
 }
 
@@ -420,8 +461,8 @@ function checkPreviousStructure(settings, plan, structureText, diag) {
   }
 }
 
-function buildPreview(passport, meta, plan, dataset) {
-  const preview = { passport: [], meta: [], headers: [], descriptions: [], rows: [], totalRows: 0, previewLimit: PREVIEW_ROWS, structure: [] };
+function buildPreview(passport, meta, plan, dataset, views = {}, formats = []) {
+  const preview = { passport: [], meta: [], headers: [], sourceHeaders: [], descriptions: [], rows: [], totalRows: 0, previewLimit: PREVIEW_ROWS, structure: [], structures: {} };
   if (passport) {
     for (const field of PASSPORT_FIELDS) {
       const entry = passport.fields[field.id];
@@ -444,12 +485,21 @@ function buildPreview(passport, meta, plan, dataset) {
     if (plan) preview.meta = serialize.metaRows(meta, plan.versionRows);
   }
   if (dataset) {
-    const ids = serialize.fieldIds(dataset.ncols);
-    preview.headers = dataset.headers;
-    preview.descriptions = dataset.descriptions;
+    // Заголовки предпросмотра — наименования из шаблона первого формируемого формата;
+    // sourceHeaders — заголовки строки 1 книги набора.
+    const primary = formats.map((format) => views[format]).find(Boolean) || null;
+    preview.sourceHeaders = dataset.headers;
+    preview.headers = primary ? primary.headers : dataset.headers;
+    preview.descriptions = primary ? primary.descriptions : [];
     preview.rows = dataset.rows.slice(0, PREVIEW_ROWS);
     preview.totalRows = dataset.rows.length;
-    preview.structure = dataset.headers.map((h, i) => ({ n: i + 1, id: ids[i], ru: h, en: dataset.descriptions[i], format: serialize.FIELD_FORMAT }));
+    for (const format of formats) {
+      const view = views[format];
+      if (!view) continue;
+      // В структуре CSV имени поля нет: его место занимает русское наименование.
+      preview.structures[format] = view.headers.map((h, i) => ({ n: i + 1, id: format === 'csv' ? '' : view.ids[i], ru: h, en: view.descriptions[i], format: serialize.FIELD_FORMAT }));
+    }
+    preview.structure = (primary && preview.structures[primary.format]) || [];
   }
   return preview;
 }
@@ -584,6 +634,9 @@ module.exports = {
   STRUCTURE_EXT_OF,
   DEFAULT_TEXT_COLUMNS,
   MIN_RECORDS,
+  template,
+  readTemplateBook: template.readTemplateBook,
+  writeTemplateBook: template.writeTemplateBook,
   MODE_KIT,
   MODE_DATA,
   PREVIEW_ROWS,

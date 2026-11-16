@@ -9,7 +9,7 @@
 const { parse: parseCsv } = require('csv-parse/sync');
 const { SaxesParser } = require('saxes');
 const Ajv = require('ajv-draft-04');
-const { fieldIds, STRUCTURE_HEADER, FIELD_FORMAT, structureJsonSchemaObject } = require('./serialize');
+const { idsOf, STRUCTURE_HEADER, FIELD_FORMAT, structureJsonSchemaObject } = require('./serialize');
 
 function decodeUtf8(buf) {
   if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
@@ -155,7 +155,7 @@ async function validateXmlByXsd(xmlText, xsdText, names) {
 /**
  * @param {object} p
  * @param {'csv'|'xml'|'json'} p.format
- * @param {object} p.dataset  { headers, descriptions, rows, ncols }
+ * @param {object} p.dataset  набор по шаблону формата: { headers, descriptions, ids, rows, ncols }
  * @param {string[][]|null} p.metaRows ожидаемые строки паспорта; null — паспорт не формируется и не проверяется
  * @param {{passport:Buffer, data:Buffer, structure:Buffer}} p.buffers
  * @param {{passport:string, data:string, structure:string}} p.names
@@ -191,7 +191,7 @@ async function verifyArtifacts({ format, dataset, metaRows, buffers, names, fail
     }
   }
 
-  const ids = fieldIds(dataset.ncols);
+  const ids = idsOf(dataset);
 
   if (format === 'csv') {
     try {
@@ -239,7 +239,7 @@ async function verifyArtifacts({ format, dataset, metaRows, buffers, names, fail
         for (let i = 0; i < ids.length; i++) {
           const fl = fields[i];
           if (fl.name !== ids[i] || fl.type !== 'xs:string' || fl.ru !== dataset.headers[i] || fl.en !== dataset.descriptions[i]) {
-            failed(`${names.structure}: описание поля ${ids[i]} не совпадает с шапкой набора`);
+            failed(`${names.structure}: описание поля ${ids[i]} не совпадает с шаблоном набора`);
             break;
           }
         }
@@ -273,7 +273,7 @@ async function verifyArtifacts({ format, dataset, metaRows, buffers, names, fail
     }
     if (data && schema) {
       if (JSON.stringify(schema) !== JSON.stringify(structureJsonSchemaObject(dataset))) {
-        failed(`${names.structure}: схема после повторного чтения отличается от шапки набора`);
+        failed(`${names.structure}: схема после повторного чтения отличается от шаблона набора`);
       }
       if (!Array.isArray(data) || data.length !== dataset.rows.length) {
         failed(`${names.data}: прочитано записей ${Array.isArray(data) ? data.length : 0}, ожидалось ${dataset.rows.length}`);

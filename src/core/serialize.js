@@ -2,6 +2,10 @@
 /**
  * Сериализация набора, структуры и паспорта (разделы 4 и 5 ТЗ).
  * Все функции детерминированы: одинаковые входы дают побайтно одинаковый результат.
+ *
+ * Набор передаётся в виде, построенном по шаблону формата (template.js, applyTemplates):
+ * { ncols, rows, headers — русские наименования, descriptions — английские описания,
+ *   ids — имена полей XML и JSON }.
  */
 
 const STRUCTURE_HEADER = ['field name', 'english description', 'russian description', 'format'];
@@ -56,10 +60,20 @@ function fieldIds(ncols) {
   return ids;
 }
 
+/** Имена полей набора: заданные шаблоном (dataset.ids) либо f001, f002, … */
+function idsOf(dataset) {
+  return Array.isArray(dataset.ids) && dataset.ids.length === dataset.ncols ? dataset.ids : fieldIds(dataset.ncols);
+}
+
 // ── XML и XSD ────────────────────────────────────────────────────────────
 
 // Символы, недопустимые в XML 1.0.
 const RE_XML_INVALID = /[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+
+/** Значение атрибута XML в двойных кавычках. */
+function xmlAttr(s) {
+  return xmlText(s).replace(/"/g, '&quot;').replace(/\n/g, '&#10;').replace(/\t/g, '&#9;');
+}
 
 function xmlText(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#13;');
@@ -71,7 +85,7 @@ function findInvalidXmlChar(s) {
 }
 
 function datasetXml(dataset) {
-  const ids = fieldIds(dataset.ncols);
+  const ids = idsOf(dataset);
   const parts = ['<?xml version="1.0" encoding="UTF-8"?>\n<dataset>\n'];
   for (const row of dataset.rows) {
     let rec = '  <record>\n';
@@ -86,7 +100,7 @@ function datasetXml(dataset) {
 }
 
 function structureXsd(dataset) {
-  const ids = fieldIds(dataset.ncols);
+  const ids = idsOf(dataset);
   let out = '<?xml version="1.0" encoding="UTF-8"?>\n';
   out += '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">\n';
   out += '  <xs:element name="dataset">\n';
@@ -96,7 +110,7 @@ function structureXsd(dataset) {
   out += '          <xs:complexType>\n';
   out += '            <xs:sequence>\n';
   for (let i = 0; i < ids.length; i++) {
-    out += '              <xs:element name="' + ids[i] + '" type="xs:string">\n';
+    out += '              <xs:element name="' + xmlAttr(ids[i]) + '" type="xs:string">\n';
     out += '                <xs:annotation>\n';
     out += '                  <xs:documentation xml:lang="ru">' + xmlText(dataset.headers[i]) + '</xs:documentation>\n';
     out += '                  <xs:documentation xml:lang="en">' + xmlText(dataset.descriptions[i]) + '</xs:documentation>\n';
@@ -116,7 +130,7 @@ function structureXsd(dataset) {
 // ── JSON и JSON Schema (Draft 4) ─────────────────────────────────────────
 
 function datasetJson(dataset) {
-  const ids = fieldIds(dataset.ncols);
+  const ids = idsOf(dataset);
   if (dataset.rows.length === 0) return '[]\n';
   const parts = [];
   for (const row of dataset.rows) {
@@ -130,7 +144,7 @@ function datasetJson(dataset) {
 }
 
 function structureJsonSchemaObject(dataset) {
-  const ids = fieldIds(dataset.ncols);
+  const ids = idsOf(dataset);
   const properties = {};
   for (let i = 0; i < ids.length; i++) {
     properties[ids[i]] = { title: dataset.headers[i], description: dataset.descriptions[i], type: FIELD_FORMAT };
@@ -194,6 +208,7 @@ module.exports = {
   datasetCsv,
   structureCsv,
   fieldIds,
+  idsOf,
   datasetXml,
   structureXsd,
   findInvalidXmlChar,

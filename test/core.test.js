@@ -21,6 +21,9 @@ const { writeKit, inspectTarget } = require('../src/core/writer');
 const { parseKitFileList, REPORT_SIGNATURE } = require('../src/core/report');
 const h = require('./helpers');
 
+const checkFixture = (job, ...args) => core.runCheck(h.withSampleTemplates(job), ...args);
+const exportFixture = (job, ...args) => core.runExport(h.withSampleTemplates(job), ...args);
+
 process.env.ODC_NO_NTP = '1';
 
 // ── Значения ───────────────────────────────────────────────────────────────
@@ -207,7 +210,7 @@ test('идентификатор, телефон и электронная по�
 });
 
 function manualJob(passport, dataset, extra = {}) {
-  return Object.assign({ format: 'csv', scenario: 'manual', passport: { path: passport }, dataset: { path: dataset } }, extra);
+  return { format: 'csv', scenario: 'manual', passport: { path: passport }, dataset: { path: dataset }, ...extra };
 }
 
 test('паспорт: заголовки в произвольном порядке и с другим регистром сопоставляются по названию', async () => {
@@ -220,7 +223,7 @@ test('паспорт: заголовки в произвольном поряд�
   cols.reverse();
   const rows = [cols.map(([hd]) => '  ' + String(hd.v).toUpperCase().replace(/ /g, '  ') + ' '), cols.map(([, v]) => (v ? { t: v.t, v: v.v, z: v.z } : null))];
   const passport = h.makeBook(path.join(dir, 'Паспорт.xlsx'), rows, 'Паспорт');
-  const res = await core.runCheck(manualJob(passport, h.sample('Таблица.xlsx')));
+  const res = await checkFixture(manualJob(passport, h.sample('Таблица.xlsx')));
   assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
   const meta = Object.fromEntries(readCsv(res.artifacts.passport.toString('utf8')).slice(1));
   assert.equal(meta.identifier, '7701234567-szn');
@@ -237,7 +240,7 @@ test('паспорт: пропуск, дубликат, неизвестный �
     S2: 'лишнее',
     A3: 'вторая строка значений',
   });
-  const res = await core.runCheck(manualJob(passport, h.sample('Таблица.xlsx')));
+  const res = await checkFixture(manualJob(passport, h.sample('Таблица.xlsx')));
   assert.equal(res.ok, false);
   assert.equal(h.find(res, 'E202')[0].cell, 'B1');
   assert.match(h.find(res, 'E201')[0].message, /Наименование набора ОД/);
@@ -248,7 +251,7 @@ test('паспорт: пропуск, дубликат, неизвестный �
 test('паспорт: даты текстом, телефон числом, версия методички в разных записях', async () => {
   const dir = h.tmpDir();
   const edits = { K2: '10.01.2023', L2: '2024-03-15', N2: '31.12.2024', F2: 74951234567, R2: 'Методические рекомендации 4.0' };
-  const res = await core.runCheck(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p1.xlsx'), edits), h.sample('Таблица.xlsx')));
+  const res = await checkFixture(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p1.xlsx'), edits), h.sample('Таблица.xlsx')));
   assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
   const meta = Object.fromEntries(readCsv(res.artifacts.passport.toString('utf8')).slice(1));
   assert.equal(meta.created, '20230110');
@@ -257,10 +260,10 @@ test('паспорт: даты текстом, телефон числом, ве
   assert.equal(meta.publisherphone, '74951234567');
   assert.equal(meta.standardversion, '4.0');
 
-  const numeric = await core.runCheck(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p2.xlsx'), { R2: 4 }), h.sample('Таблица.xlsx')));
+  const numeric = await checkFixture(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p2.xlsx'), { R2: 4 }), h.sample('Таблица.xlsx')));
   assert.equal(numeric.ok, true, 'число 4 в ячейке версии читается как 4.0');
 
-  const bad = await core.runCheck(
+  const bad = await checkFixture(
     manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p3.xlsx'), { K2: '31.02.2023', C2: 'Коротко', A2: 'Набор Данных', R2: '3.0', I2: 'XLSX' }), h.sample('Таблица.xlsx'))
   );
   assert.equal(h.find(bad, 'E209')[0].cell, 'K2');
@@ -272,11 +275,11 @@ test('паспорт: даты текстом, телефон числом, ве
 
 test('паспорт: created ≤ modified < valid', async () => {
   const dir = h.tmpDir();
-  const later = await core.runCheck(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'a.xlsx'), { K2: h.dateCell(2024, 3, 16) }), h.sample('Таблица.xlsx')));
+  const later = await checkFixture(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'a.xlsx'), { K2: h.dateCell(2024, 3, 16) }), h.sample('Таблица.xlsx')));
   assert.equal(h.find(later, 'E210').length, 1);
-  const same = await core.runCheck(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'b.xlsx'), { K2: h.dateCell(2024, 3, 15) }), h.sample('Таблица.xlsx')));
+  const same = await checkFixture(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'b.xlsx'), { K2: h.dateCell(2024, 3, 15) }), h.sample('Таблица.xlsx')));
   assert.equal(same.ok, true, 'created = modified допустимо');
-  const before = await core.runCheck(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'c.xlsx'), { N2: h.dateCell(2024, 3, 14) }), h.sample('Таблица.xlsx')));
+  const before = await checkFixture(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'c.xlsx'), { N2: h.dateCell(2024, 3, 14) }), h.sample('Таблица.xlsx')));
   assert.equal(h.find(before, 'E211')[0].cell, 'N2');
 });
 
@@ -286,7 +289,7 @@ test('электронная почта: префикс mailto убираетс�
   const dates = { K2: '10.01.2023', L2: '15.03.2024', N2: '31.12.2024' };
   const check = async (name, cell) => {
     const passport = h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, name), Object.assign({ G2: cell }, dates));
-    const res = await core.runCheck(manualJob(passport, h.sample('Таблица.xlsx')));
+    const res = await checkFixture(manualJob(passport, h.sample('Таблица.xlsx')));
     const meta = res.artifacts ? Object.fromEntries(readCsv(res.artifacts.passport.toString('utf8')).slice(1)) : {};
     return { res, mbox: meta.publishermbox };
   };
@@ -302,7 +305,7 @@ test('электронная почта: префикс mailto убираетс�
 
 test('ключевые слова: одна ячейка CSV, запятая, порядок сохраняется', async () => {
   const dir = h.tmpDir();
-  const res = await core.runCheck(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p.xlsx'), { O2: '  труд ,занятость,  центр занятости ,, вакансии ' }), h.sample('Таблица.xlsx')));
+  const res = await checkFixture(manualJob(h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p.xlsx'), { O2: '  труд ,занятость,  центр занятости ,, вакансии ' }), h.sample('Таблица.xlsx')));
   assert.equal(res.ok, true);
   assert.equal(h.find(res, 'W220').length, 1, 'пустой элемент перечня — предупреждение');
   const text = res.artifacts.passport.toString('utf8');
@@ -320,10 +323,11 @@ test('настройка текстовых столбцов: буквы и фр
   ]);
 });
 
+const smallTemplates = h.templatesFromRows(['Название', 'Код', 'Сумма'], ['Name', 'Code', 'Amount']);
+
 function datasetRows(extra = []) {
   return [
     ['Название', 'Код', 'Сумма'],
-    ['Name', 'Code', 'Amount'],
     ['Первый', '001', 10],
     ['Второй', '002', 20.5],
   ].concat(extra);
@@ -332,10 +336,10 @@ function datasetRows(extra = []) {
 test('набор: число в столбце, заданном буквой, блокирует экспорт с адресом ячейки', async () => {
   const dir = h.tmpDir();
   const dataset = h.makeBook(path.join(dir, 'd.xlsx'), datasetRows([['Третий', 3, 30]]));
-  const res = await core.runCheck(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset, { textColumns: 'B' }));
+  const res = await checkFixture(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset, { templates: smallTemplates, textColumns: 'B' }));
   assert.equal(res.ok, false);
-  assert.deepEqual(h.find(res, 'E306').map((d) => d.cell), ['B5']);
-  const free = await core.runCheck(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset, { textColumns: '' }));
+  assert.deepEqual(h.find(res, 'E306').map((d) => d.cell), ['B4']);
+  const free = await checkFixture(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset, { templates: smallTemplates, textColumns: '' }));
   assert.equal(free.ok, true, 'без настройки число переносится десятичной строкой');
   assert.equal(readCsv(free.artifacts.data.toString('utf8'))[3][1], '3');
 });
@@ -343,52 +347,50 @@ test('набор: число в столбце, заданном буквой, �
 test('набор: пустое и прочерк различаются, пустые ячейки внутри записей сохраняются', async () => {
   const dir = h.tmpDir();
   const dataset = h.makeBook(path.join(dir, 'd.xlsx'), datasetRows([[null, '-', null], ['Четвёртый', null, null]]));
-  const res = await core.runCheck(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset));
+  const res = await checkFixture(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset, { templates: smallTemplates }));
   assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
   const text = res.artifacts.data.toString('utf8');
   assert.match(text, /\r\n,-,""\r\nЧетвёртый,,""\r\n$/);
 });
 
-test('набор: нет английского описания, значение вне шапки, повтор и пустой заголовок', async () => {
+test('набор: пустой и повторный заголовки дают предупреждения, значения за шапкой — ошибку', async () => {
   const dir = h.tmpDir();
   const dataset = h.makeBook(path.join(dir, 'd.xlsx'), [
-    ['Название', null, 'Сумма', ' название '],
-    ['Name', 'Code', null, 'Name 2', 'лишнее'],
-    ['Первый', '001', 10, 'x'],
-    ['Второй', '002', 20, 'y', null, 'за шапкой'],
+    ['Название', null, ' название '],
+    ['Первый', '001', 10, 'за шапкой'],
+    ['Второй', '002', 20, null, 'за шапкой'],
   ]);
-  const res = await core.runCheck(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset));
+  const res = await checkFixture(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset, { templates: smallTemplates }));
   assert.equal(res.ok, false);
-  assert.equal(h.find(res, 'E301')[0].cell, 'B1');
-  assert.equal(h.find(res, 'E303')[0].cell, 'C2');
-  assert.equal(h.find(res, 'E302')[0].cell, 'D1');
-  assert.deepEqual(h.find(res, 'E304').map((d) => d.cell).sort(), ['E2', 'F4']);
+  assert.deepEqual(h.errorCodes(res), ['E304', 'E304']);
+  assert.deepEqual(h.find(res, 'E304').map(d => d.cell), ['D2', 'E3']);
+  assert.deepEqual(h.find(res, 'W610').map(d => d.cell), ['B1', 'C1']);
 });
 
 test('набор: минимум 2 записи и 2 поля для ручной загрузки, 10 записей для HTML-парсера', async () => {
   const dir = h.tmpDir();
-  const one = h.makeBook(path.join(dir, 'one.xlsx'), [['Название', 'Код'], ['Name', 'Code'], ['Первый', '001']]);
-  assert.equal(h.find(await core.runCheck(manualJob(h.sample('Паспорт-ручной.xlsx'), one)), 'E307').length, 1);
-  const narrow = h.makeBook(path.join(dir, 'narrow.xlsx'), [['Название'], ['Name'], ['Первый'], ['Второй']]);
-  assert.equal(h.find(await core.runCheck(manualJob(h.sample('Паспорт-ручной.xlsx'), narrow)), 'E308').length, 1);
+  const one = h.makeBook(path.join(dir, 'one.xlsx'), [['Название', 'Код'], ['Первый', '001']]);
+  assert.equal(h.find(await checkFixture(manualJob(h.sample('Паспорт-ручной.xlsx'), one, { templates: h.templatesFromRows(['Название', 'Код'], ['Name', 'Code']) })), 'E307').length, 1);
+  const narrow = h.makeBook(path.join(dir, 'narrow.xlsx'), [['Название'], ['Первый'], ['Второй']]);
+  assert.equal(h.find(await checkFixture(manualJob(h.sample('Паспорт-ручной.xlsx'), narrow, { templates: h.templatesFromRows(['Название'], ['Name']) })), 'E308').length, 1);
   assert.deepEqual(core.MIN_RECORDS, { manual: 2, parser: 10 });
 });
 
 test('набор: число длиннее 15 значащих цифр — предупреждение с адресом ячейки', async () => {
   const dir = h.tmpDir();
   const dataset = h.makeBook(path.join(dir, 'd.xlsx'), datasetRows([['Счёт', '003', 40702810900000012345]]));
-  const res = await core.runCheck(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset));
+  const res = await checkFixture(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset, { templates: smallTemplates }));
   assert.equal(res.ok, true);
-  assert.deepEqual(h.find(res, 'W313').map((d) => d.cell), ['C5']);
+  assert.deepEqual(h.find(res, 'W313').map((d) => d.cell), ['C4']);
 });
 
 test('набор: символ, недопустимый в XML, блокирует только экспорт XML', async () => {
   const dir = h.tmpDir();
   const dataset = h.makeBook(path.join(dir, 'd.xlsx'), datasetRows([['Сбой\u0002', '003', 1]]));
   const passportXml = h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p-xml.xlsx'), { I2: 'XML' });
-  const xml = await core.runCheck(manualJob(passportXml, dataset, { format: 'xml' }));
-  assert.equal(h.find(xml, 'E116')[0].cell, 'A5');
-  const csv = await core.runCheck(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset));
+  const xml = await checkFixture(manualJob(passportXml, dataset, { format: 'xml', templates: smallTemplates }));
+  assert.equal(h.find(xml, 'E116')[0].cell, 'A4');
+  const csv = await checkFixture(manualJob(h.sample('Паспорт-ручной.xlsx'), dataset, { templates: smallTemplates }));
   assert.equal(csv.ok, true);
 });
 
@@ -503,7 +505,7 @@ test('отмена до начала записи готового резуль�
   let calls = 0;
   const job = { format: 'csv', scenario: 'manual', passport: { path: h.sample('Паспорт-ручной.xlsx') }, dataset: { path: h.sample('Таблица.xlsx') } };
   await assert.rejects(
-    core.runExport(job, { outDir: out }, { isCancelled: () => ++calls > 6 }),
+    exportFixture(job, { outDir: out }, { isCancelled: () => ++calls > 6 }),
     (e) => e.cancelled === true
   );
   assert.deepEqual(fs.readdirSync(out), []);
@@ -602,4 +604,56 @@ test('1.2.2: при вычислении каталога параметры и 
   assert.equal(urls.directoryOf('https://example.ru/api/storage?id=https://example.ru/a/b#section/1'), 'https://example.ru/api/');
   assert.equal(urls.directoryOf('https://example.ru/opendata/szn'), 'https://example.ru/opendata/');
   assert.equal(urls.directoryOf('https://example.ru?download=1'), 'https://example.ru/');
+});
+
+test('шаблоны: запись и чтение XLSX, XLS и ODS сохраняют поля и листы', (t) => {
+  const dir = h.tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const templates = {
+    csv: [['Имя', 'Код'], ['Name', 'Code']],
+    json: [['name', ''], ['Имя', 'Код'], ['Name', 'Code']],
+    xml: [['Имя', '_code'], ['Имя', 'Код'], ['Name', 'Code']],
+  };
+  for (const ext of ['xlsx', 'xls', 'ods']) {
+    const file = path.join(dir, `шаблоны.${ext}`);
+    const saved = core.writeTemplateBook(file, templates);
+    assert.equal(saved.ok, true, saved.error);
+    assert.deepEqual(saved.saved, ['csv', 'json', 'xml']);
+    const result = core.readTemplateBook(file, { fallbackFormat: 'xml' });
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(result.named, true);
+    assert.deepEqual(result.templates, templates);
+  }
+  assert.equal(core.writeTemplateBook(path.join(dir, 'empty.xlsx'), {}).ok, false);
+  assert.equal(core.writeTemplateBook(path.join(dir, 'invalid.csv'), templates).ok, false);
+});
+
+test('шаблоны: лист без имени формата загружается в выбранный формат, поздние строки игнорируются', (t) => {
+  const dir = h.tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = h.makeBook(path.join(dir, 'шаблон.xlsx'), [['name', 'code'], ['Имя', 'Код'], ['Name', 'Code'], ['игнорировать']], 'Мой лист');
+  const result = core.readTemplateBook(file, { fallbackFormat: 'json' });
+  assert.equal(result.ok, true);
+  assert.equal(result.sheet, 'Мой лист');
+  assert.deepEqual(result.templates, { json: [['name', 'code'], ['Имя', 'Код'], ['Name', 'Code']] });
+  const invalid = h.makeBook(path.join(dir, 'пустая-шапка.xlsx'), [[], [], [], ['поздняя строка']]);
+  assert.equal(core.readTemplateBook(invalid).error.code, 'E608');
+});
+
+test('шаблоны: обязательные значения, уникальность и допустимые имена диагностируются по ячейкам', () => {
+  const { validateTemplate, normalizeTemplate } = core.template;
+  const { Diagnostics } = require('../src/core/diagnostics');
+  const cases = [
+    ['csv', [['Имя', '', ' имя ', '  Код\n района  '], ['Name', 'Second', '', 'District']], [['E602', 'B1'], ['E603', 'C1'], ['E604', 'C2'], ['W612', 'D1']]],
+    ['json', [['01', '1', 'f004', ''], ['Имя', 'Код', 'Город', 'Адрес'], ['Name', 'Code', 'City', 'Address']], [['E605', 'B1'], ['E606', 'D1']]],
+    ['xml', [['xmlName', 'сервис', 'bad:name', 'сервис'], ['Имя', 'Код', 'Город', 'Адрес'], ['Name', 'Code', 'City', 'Address']], [['E605', 'A1'], ['E605', 'C1'], ['E606', 'D1']]],
+  ];
+  for (const [format, matrix, expected] of cases) {
+    const diag = new Diagnostics();
+    validateTemplate(format, normalizeTemplate(format, matrix), diag);
+    const issues = diag.items;
+    assert.ok(issues.every(issue => issue.sheet === format.toUpperCase()));
+    const sorted = values => values.map(pair => pair.join(':')).sort();
+    assert.deepEqual(sorted(issues.map(d => [d.code, d.cell])), sorted(expected));
+  }
 });

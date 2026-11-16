@@ -12,6 +12,9 @@ const core = require('../src/core');
 const { readCsv, readXmlRecords } = require('../src/core/verify');
 const h = require('./helpers');
 
+const checkFixture = (job, ...args) => core.runCheck(h.withSampleTemplates(job), ...args);
+const exportFixture = (job, ...args) => core.runExport(h.withSampleTemplates(job), ...args);
+
 const EXTS = ['ods', 'xls', 'xlsx'];
 const MANUAL_NAMES = { dataFileName: 'szn_dataset', structureFileName: 'szn_structure' };
 const CLOCK_LABEL = '20240315T1247';
@@ -73,7 +76,7 @@ test('1. Одинаковые значения в ODS, XLS и XLSX: все 9 п�
   for (const pExt of EXTS) {
     for (const dExt of EXTS) {
       const out = h.tmpDir();
-      const res = await core.runExport(manualJob(pExt, dExt), { outDir: out });
+      const res = await exportFixture(manualJob(pExt, dExt), { outDir: out });
       assert.equal(res.status, 'written', `пара ${pExt}+${dExt}: ${JSON.stringify(res.result && res.result.diagnostics)}`);
       assert.equal(res.result.counts.records, 5);
       assert.equal(res.result.counts.fields, 12);
@@ -90,10 +93,11 @@ test('1. Одинаковые значения в ODS, XLS и XLSX: все 9 п�
 test('1а. Типизированные значения (числа, даты, время, логические, пробелы) одинаковы во всех форматах книги', async () => {
   let reference = null;
   for (const ext of EXTS) {
-    const res = await core.runCheck({
+    const res = await checkFixture({
       format: 'csv',
       passport: { path: h.sample('Паспорт-ручной.xlsx') },
       dataset: { path: h.caseFile(`typed_values.${ext}`) },
+      templates: core.readTemplateBook(h.caseFile(`typed_templates.${ext}`)).templates,
     });
     assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
     assert.equal(res.counts.records, 5);
@@ -113,7 +117,7 @@ test('1а. Типизированные значения (числа, даты, 
 test('2. Приложенные книги без изменений: ошибки выявлены, комплект не выдан', async () => {
   for (const ext of EXTS) {
     const job = { format: 'csv', scenario: 'manual', passport: { path: h.sample(`Паспорт.${ext}`) }, dataset: { path: h.sample(`Таблица.${ext}`) } };
-    const res = await core.runCheck(job);
+    const res = await checkFixture(job);
     assert.equal(res.ok, false);
     const dates = h.find(res, 'E211');
     assert.equal(dates.length, 1, 'равенство дат N2 и L2');
@@ -125,7 +129,7 @@ test('2. Приложенные книги без изменений: ошибк
     assert.ok(!h.find(res, 'E402').some(d => d.cell === 'Q2'), 'каталог в Q2 допустим');
     assert.equal(h.find(res, 'E307').length, 0, 'в ручном режиме 5 записей достаточно');
 
-    const parserRes = await core.runCheck(Object.assign({}, job, { scenario: 'parser' }));
+    const parserRes = await checkFixture(Object.assign({}, job, { scenario: 'parser' }));
     for (const code of ['E211', 'E403']) assert.equal(h.find(parserRes, code).length, 1, code);
     assert.ok(!h.find(parserRes, 'E402').some(d => d.cell === 'Q2'), 'каталог допустим и в сценарии HTML-парсера');
     const few = h.find(parserRes, 'E307');
@@ -133,7 +137,7 @@ test('2. Приложенные книги без изменений: ошибк
     assert.match(few[0].message, /записей 5, требуется не менее 10/);
 
     const out = h.tmpDir();
-    const exp = await core.runExport(job, { outDir: out });
+    const exp = await exportFixture(job, { outDir: out });
     assert.equal(exp.status, 'invalid');
     assert.deepEqual(fs.readdirSync(out), [], 'итоговый комплект не выдан');
   }
@@ -146,7 +150,7 @@ test('3. Копии примеров для ручной загрузки: ко�
   const dataset = path.join(dir, 'Таблица.xlsx');
   fs.copyFileSync(h.sample('Таблица.xlsx'), dataset);
   const out = h.tmpDir();
-  const res = await core.runExport({ format: 'csv', scenario: 'manual', passport: { path: passport }, dataset: { path: dataset }, manual: MANUAL_NAMES, clockLabel: CLOCK_LABEL }, { outDir: out, startedAt: new Date(2026, 10, 11, 12, 47, 35) });
+  const res = await exportFixture({ format: 'csv', scenario: 'manual', passport: { path: passport }, dataset: { path: dataset }, manual: MANUAL_NAMES, clockLabel: CLOCK_LABEL }, { outDir: out, startedAt: new Date(2026, 10, 11, 12, 47, 35) });
   assert.equal(res.status, 'written', JSON.stringify(res.result && res.result.diagnostics));
   assert.deepEqual(fs.readdirSync(res.dir).sort(), ['meta.csv', MANUAL_DATA, MANUAL_STRUCTURE, 'validation-report.txt']);
   assert.equal(path.basename(res.dir), '7701234567-szn-20261111T124735');
@@ -185,7 +189,7 @@ test('3. Копии примеров для ручной загрузки: ко�
 
 test('4. Код КЛАДР, пустой факс, кавычки, запятые, кириллица и многострочный текст сохраняются', async () => {
   for (const format of ['csv', 'xml', 'json']) {
-    const res = await core.runCheck({
+    const res = await checkFixture({
       format,
       passport: { path: h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(h.tmpDir(), 'p.xlsx'), { I2: format.toUpperCase() }) },
       dataset: { path: h.sample('Таблица.ods') },
@@ -213,7 +217,7 @@ test('4. Код КЛАДР, пустой факс, кавычки, запяты�
     assert.equal(rows[2][10], '1830.75');
   }
   // В CSV завершающее пустое поле записывается как "" — запись не оканчивается запятой.
-  const res = await core.runCheck({ format: 'csv', passport: { path: h.sample('Паспорт-ручной.xls') }, dataset: { path: h.sample('Таблица.xlsx') } });
+  const res = await checkFixture({ format: 'csv', passport: { path: h.sample('Паспорт-ручной.xls') }, dataset: { path: h.sample('Таблица.xlsx') } });
   const raw = res.artifacts.data.toString('utf8');
   assert.ok(raw.includes(',1830.75,""\r\n'));
   assert.ok(!/,\r\n/.test(raw));
@@ -223,7 +227,7 @@ test('4. Код КЛАДР, пустой факс, кавычки, запяты�
 
 test('5. Экспорт записей в XML и JSON: валидные XML/XSD и JSON/JSON Schema', async () => {
   const dir = h.tmpDir();
-  const csvRes = await core.runCheck({ format: 'csv', passport: { path: h.sample('Паспорт-ручной.xlsx') }, dataset: { path: h.sample('Таблица.xlsx') } });
+  const csvRes = await checkFixture({ format: 'csv', passport: { path: h.sample('Паспорт-ручной.xlsx') }, dataset: { path: h.sample('Таблица.xlsx') } });
   const expected = readCsv(csvRes.artifacts.data.toString('utf8')).slice(1);
 
   const xmlName = 'data-20240315T1247-structure-20240315T1247.xml';
@@ -233,7 +237,7 @@ test('5. Экспорт записей в XML и JSON: валидные XML/XSD 
   // XML: I2 и имя структуры в J2 согласованы с форматом.
   const pXml = h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p-xml.xlsx'), { I2: 'XML', J2: xsdName });
   const outXml = h.tmpDir();
-  const xml = await core.runExport({ format: 'xml', clockLabel: CLOCK_LABEL, passport: { path: pXml }, dataset: { path: h.sample('Таблица.xlsx') } }, { outDir: outXml });
+  const xml = await exportFixture({ format: 'xml', clockLabel: CLOCK_LABEL, passport: { path: pXml }, dataset: { path: h.sample('Таблица.xlsx') } }, { outDir: outXml });
   assert.equal(xml.status, 'written', JSON.stringify(xml.result && xml.result.diagnostics));
   assert.deepEqual(fs.readdirSync(xml.dir).sort(), [xmlName, 'meta.csv', xsdName, 'validation-report.txt']);
   const xmlText = fs.readFileSync(path.join(xml.dir, xmlName), 'utf8');
@@ -257,7 +261,7 @@ test('5. Экспорт записей в XML и JSON: валидные XML/XSD 
   // JSON.
   const pJson = h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(dir, 'p-json.xlsx'), { I2: 'JSON', J2: schemaName });
   const outJson = h.tmpDir();
-  const json = await core.runExport({ format: 'json', clockLabel: CLOCK_LABEL, passport: { path: pJson }, dataset: { path: h.sample('Таблица.xlsx') } }, { outDir: outJson });
+  const json = await exportFixture({ format: 'json', clockLabel: CLOCK_LABEL, passport: { path: pJson }, dataset: { path: h.sample('Таблица.xlsx') } }, { outDir: outJson });
   assert.equal(json.status, 'written', JSON.stringify(json.result && json.result.diagnostics));
   assert.deepEqual(fs.readdirSync(json.dir).sort(), [jsonName, 'meta.csv', schemaName, 'validation-report.txt']);
   const data = JSON.parse(fs.readFileSync(path.join(json.dir, jsonName), 'utf8'));
@@ -277,7 +281,7 @@ test('5. Экспорт записей в XML и JSON: валидные XML/XSD 
   assert.equal(validate([{ f001: 'x' }]), false, 'все поля обязательны');
 
   // Отличие имени в J2 предупреждает. Несовпадение формата I2 по-прежнему блокирует выгрузку.
-  const mismatch = await core.runCheck({ format: 'json', passport: { path: pXml }, dataset: { path: h.sample('Таблица.xlsx') } });
+  const mismatch = await checkFixture({ format: 'json', passport: { path: pXml }, dataset: { path: h.sample('Таблица.xlsx') } });
   assert.ok(h.codes(mismatch).includes('E215'), 'формат паспорта не совпадает с экспортом');
   assert.equal(h.find(mismatch, 'W431')[0].cell, 'J2');
 });
@@ -286,7 +290,7 @@ test('6. HTML-парсер: текущие записи данных и стру
   const dir = h.tmpDir();
   const passport = parserPassport(dir);
   const out = h.tmpDir();
-  const res = await core.runExport(parserJob(passport, h.sample('Таблица-10.xlsx')), { outDir: out });
+  const res = await exportFixture(parserJob(passport, h.sample('Таблица-10.xlsx')), { outDir: out });
   assert.equal(res.status, 'written', JSON.stringify(res.result && res.result.diagnostics));
   const names = fs.readdirSync(res.dir).sort();
   assert.deepEqual(names, ['data-20240315T0000-structure-20230110T0000.csv', 'meta.csv', 'structure-20230110T0000.csv', 'validation-report.txt']);
@@ -307,22 +311,22 @@ test('6. HTML-парсер: текущие записи данных и стру
 
   // Без H, P, Q текущие ссылки формируются из базового URL и имён файлов.
   const bare = parserPassport(dir, { H2: null, P2: null, Q2: null }, 'bare.xlsx');
-  const res2 = await core.runCheck(parserJob(bare, h.sample('Таблица-10.ods'), {
+  const res2 = await checkFixture(parserJob(bare, h.sample('Таблица-10.ods'), {
     dataLabel: '20240315T0000', structureLabel: '20230110T0000',
   }));
   assert.equal(res2.ok, true, JSON.stringify(res2.diagnostics));
   assert.ok(res2.artifacts.passport.equals(fs.readFileSync(path.join(res.dir, 'meta.csv'))), 'meta.csv совпадает побайтно');
 
   // Без базового URL и ссылок выпуск невозможен.
-  const res3 = await core.runCheck(parserJob(bare, h.sample('Таблица-10.xlsx'), { baseUrl: '' }));
+  const res3 = await checkFixture(parserJob(bare, h.sample('Таблица-10.xlsx'), { baseUrl: '' }));
   assert.ok(h.codes(res3).includes('E409') && h.codes(res3).includes('E410'));
-  const res4 = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { standardUrl: '' }));
+  const res4 = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), { standardUrl: '' }));
   assert.ok(h.codes(res4).includes('E218'), 'требуется URL версии методички');
 
   // Набор из 9 записей.
-  const nine = h.patchBook(h.sample('Таблица-10.xlsx'), path.join(dir, 'Таблица-9.xlsx'), Object.fromEntries('ABCDEFGHIJKL'.split('').map((c) => [c + '12', null])));
+  const nine = h.patchBook(h.sample('Таблица-10.xlsx'), path.join(dir, 'Таблица-9.xlsx'), Object.fromEntries('ABCDEFGHIJKL'.split('').map((c) => [c + '11', null])));
   const out9 = h.tmpDir();
-  const blocked = await core.runExport(parserJob(passport, nine), { outDir: out9 });
+  const blocked = await exportFixture(parserJob(passport, nine), { outDir: out9 });
   assert.equal(blocked.status, 'invalid');
   assert.equal(blocked.result.counts.records, 9);
   assert.deepEqual(h.errorCodes(blocked.result), ['E307']);
@@ -337,7 +341,7 @@ test('7. Новая версия данных с прежней структур
 
   // Прежняя структура: её метка S задаётся явно, запись структуры остаётся одна, с прежней ссылкой.
   const reuse = { structureLabel: '20230110T0000' };
-  const a = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), reuse));
+  const a = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), reuse));
   assert.equal(a.ok, true, JSON.stringify(a.diagnostics));
   assert.deepEqual(a.labels, { D: '20240601T0000', S: '20230110T0000' });
   assert.equal(a.files.data, 'data-20240601T0000-structure-20230110T0000.csv');
@@ -350,7 +354,7 @@ test('7. Новая версия данных с прежней структур
   ], 'сохраняется прежняя ссылка на структуру, история сохраняется');
 
   // Метки не заданы: метка прежней структуры не подставляется, в meta.csv добавляются обе записи текущей версии.
-  const b = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx')));
+  const b = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx')));
   assert.equal(b.ok, true, JSON.stringify(b.diagnostics));
   assert.deepEqual(b.labels, { D: '20240601T0000', S: '20240601T0000' });
   assert.equal(b.labelSources.S, 'clock');
@@ -365,44 +369,46 @@ test('7. Новая версия данных с прежней структур
 
   // Конфликт истории: один ключ прошлой версии указывает на два адреса.
   const conflictPassport = parserPassport(dir, { L2: h.dateCell(2024, 6, 1), H2: null, P2: null, Q2: null, P3: oldData, P4: 'https://example.ru/archive/data-20240315T0000-structure-20230110T0000.csv', Q3: oldStructure }, 'conflict.xlsx');
-  const c = await core.runCheck(parserJob(conflictPassport, h.sample('Таблица-10.xlsx'), { structureLabel: '20240601T0000' }));
+  const c = await checkFixture(parserJob(conflictPassport, h.sample('Таблица-10.xlsx'), { structureLabel: '20240601T0000' }));
   assert.equal(c.ok, false);
   assert.ok(h.codes(c).includes('E416'), 'конфликт версии диагностируется');
 
   // Версия данных ссылается на отсутствующую структуру.
   const noStructure = parserPassport(dir, { L2: h.dateCell(2024, 6, 1), H2: null, P2: null, Q2: null, P3: h.BASE + 'data-20240315T0000-structure-20230201T0000.csv', Q3: oldStructure }, 'nostruct.xlsx');
-  const d = await core.runCheck(parserJob(noStructure, h.sample('Таблица-10.xlsx')));
+  const d = await checkFixture(parserJob(noStructure, h.sample('Таблица-10.xlsx')));
   assert.ok(h.codes(d).includes('E415'));
 
   // Историческая ссылка без версионного имени требует явного ключа.
   const legacy = 'https://example.ru/files/szn-2023.csv';
   const legacyPassport = parserPassport(dir, { L2: h.dateCell(2024, 6, 1), H2: null, P2: null, Q2: null, P3: oldData, P4: legacy, Q3: oldStructure }, 'legacy.xlsx');
-  const e = await core.runCheck(parserJob(legacyPassport, h.sample('Таблица-10.xlsx')));
+  const e = await checkFixture(parserJob(legacyPassport, h.sample('Таблица-10.xlsx')));
   assert.deepEqual(h.errorCodes(e), ['E414']);
-  const f = await core.runCheck(parserJob(legacyPassport, h.sample('Таблица-10.xlsx'), { historyKeys: `${legacy} = data-20230110T0000-structure-20230110T0000` }));
+  const f = await checkFixture(parserJob(legacyPassport, h.sample('Таблица-10.xlsx'), { historyKeys: `${legacy} = data-20230110T0000-structure-20230110T0000` }));
   assert.equal(f.ok, true, JSON.stringify(f.diagnostics));
   assert.ok(f.artifacts.passport.toString('utf8').includes(`data-20230110T0000-structure-20230110T0000,${legacy}\r\n`));
 
   // Метка D должна совпадать с датой последнего изменения, S — не позднее D.
-  const g = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240602T0000' }));
+  const g = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240602T0000' }));
   assert.ok(h.codes(g).includes('E412'));
-  const i = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T0000', structureLabel: '20240701T0000' }));
+  const i = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T0000', structureLabel: '20240701T0000' }));
   assert.ok(h.codes(i).includes('E413'));
   // Повторный выпуск в тот же день: метку задаёт пользователь.
-  const j = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T1530', ...reuse }));
+  const j = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T1530', ...reuse }));
   assert.equal(j.ok, true, JSON.stringify(j.diagnostics));
   assert.equal(j.files.data, 'data-20240601T1530-structure-20230110T0000.csv');
-  const j2 = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T1530' }));
+  const j2 = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), { dataLabel: '20240601T1530' }));
   assert.equal(j2.ok, true, JSON.stringify(j2.diagnostics));
   assert.equal(j2.files.data, 'data-20240601T1530-structure-20240601T0000.csv', 'без метки S структура новая: метка по текущему времени');
 
   // Сверка с файлом прежней структуры: изменение состава полей при прежней метке S.
   const prev = path.join(dir, 'structure-20230110T0000.csv');
   fs.writeFileSync(prev, a.artifacts.structure);
-  const same = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { previousStructurePath: prev, ...reuse }));
+  const same = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), { previousStructurePath: prev, ...reuse }));
   assert.equal(same.ok, true, JSON.stringify(same.diagnostics));
-  const changed = h.patchBook(h.sample('Таблица-10.xlsx'), path.join(dir, 'changed.xlsx'), { L2: 'Remark' });
-  const k = await core.runCheck(parserJob(passport, changed, { previousStructurePath: prev, ...reuse }));
+  const templates = h.withSampleTemplates({}).templates;
+  const [titles, descriptions] = templates.csv;
+  const changed = { ...templates, csv: [titles, descriptions.map((value, i) => i === 11 ? 'Remark' : value)] };
+  const k = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), { templates: changed, previousStructurePath: prev, ...reuse }));
   assert.deepEqual(h.errorCodes(k), ['E423']);
 });
 
@@ -414,26 +420,26 @@ test('8. Диагностика с местом ошибки; исходные �
 
   for (const ext of EXTS) {
     // Неоднозначный лист.
-    let res = await core.runExport({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`two_sheets.${ext}`) } }, { outDir: out });
+    let res = await exportFixture({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`two_sheets.${ext}`) } }, { outDir: out });
     assert.equal(res.status, 'invalid');
     let d = h.find(res.result, 'E107');
     assert.equal(d.length, 1, `E107 ${ext}`);
     assert.equal(d[0].book, `two_sheets.${ext}`);
     assert.match(d[0].message, /«Таблица», «Архив»/);
     // С явно выбранным листом книга читается; скрытый лист выбрать нельзя.
-    res = await core.runCheck({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`two_sheets.${ext}`), sheet: 'Таблица' } });
+    res = await checkFixture({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`two_sheets.${ext}`), sheet: 'Таблица' } });
     assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
-    res = await core.runCheck({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`two_sheets.${ext}`), sheet: 'Служебный' } });
+    res = await checkFixture({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`two_sheets.${ext}`), sheet: 'Служебный' } });
     assert.deepEqual(h.errorCodes(res), ['E106']);
     // Единственный видимый лист с данными выбирается автоматически.
-    res = await core.runCheck({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`one_data_sheet.${ext}`) } });
+    res = await checkFixture({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`one_data_sheet.${ext}`) } });
     assert.equal(res.ok, true, JSON.stringify(res.diagnostics));
 
     const expectOne = async (file, code, cell, source = 'dataset') => {
       const job = source === 'dataset'
         ? { passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`${file}.${ext}`) } }
         : { passport: { path: h.caseFile(`${file}.${ext}`) }, dataset: { path: h.sample(`Таблица.${ext}`) } };
-      const r = await core.runExport(job, { outDir: out });
+      const r = await exportFixture(job, { outDir: out });
       assert.equal(r.status, 'invalid', `${file}.${ext}`);
       const found = h.find(r.result, code);
       assert.equal(found.length, 1, `${code} в ${file}.${ext}: ${JSON.stringify(r.result.diagnostics)}`);
@@ -442,32 +448,34 @@ test('8. Диагностика с местом ошибки; исходные �
       assert.ok(found[0].sheet && found[0].message && found[0].fix);
       return r.result;
     };
-    await expectOne('dup_header', 'E302', 'D1'); // повтор заголовка
-    await expectOne('merged', 'E110', 'B4:C4'); // объединение
-    await expectOne('formula', 'E113', 'J5'); // формула
-    await expectOne('numeric_kladr', 'E306', 'G4'); // числовой КЛАДР
-    await expectOne('hidden_row', 'E111', '5:5');
+    const repeated = await checkFixture({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`dup_header.${ext}`) } });
+    assert.equal(repeated.ok, true, JSON.stringify(repeated.diagnostics));
+    assert.deepEqual(h.find(repeated, 'W610').map(item => item.cell), ['D1']);
+    await expectOne('merged', 'E110', 'B3:C3'); // объединение
+    await expectOne('formula', 'E113', 'J4'); // формула
+    await expectOne('numeric_kladr', 'E306', 'G3'); // числовой КЛАДР
+    await expectOne('hidden_row', 'E111', '4:4');
     await expectOne('hidden_col', 'E112', 'D:D');
-    await expectOne('beyond_header', 'E304', 'N4');
+    await expectOne('beyond_header', 'E304', 'N3');
     await expectOne('passport_link_mismatch', 'E406', 'H2', 'passport'); // несовпадающие URL в тексте и цели ссылки
 
     // Пустая строка внутри записей — предупреждение, выгрузка допускается.
-    res = await core.runCheck({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`empty_row_inside.${ext}`) } });
+    res = await checkFixture({ passport: { path: goodPassport(ext) }, dataset: { path: h.caseFile(`empty_row_inside.${ext}`) } });
     assert.equal(res.ok, true);
     assert.equal(res.counts.records, 5);
     d = h.find(res, 'W305');
     assert.equal(d.length, 1);
-    assert.equal(d[0].cell, '5:5');
+    assert.equal(d[0].cell, '4:4');
   }
 
   // Подпись вместо URL в тексте ячейки: используется цель гиперссылки.
-  const caption = await core.runCheck({ scenario: 'parser', baseUrl: h.BASE, standardUrl: h.STANDARD_URL, passport: { path: h.caseFile('passport_link_caption.ods') }, dataset: { path: h.sample('Таблица-10.ods') } });
+  const caption = await checkFixture({ scenario: 'parser', baseUrl: h.BASE, standardUrl: h.STANDARD_URL, passport: { path: h.caseFile('passport_link_caption.ods') }, dataset: { path: h.sample('Таблица-10.ods') } });
   assert.equal(h.find(caption, 'E406').length, 0);
   assert.equal(h.find(caption, 'E407').length, 0, 'цель гиперссылки H2 совпадает с текущей версией');
 
   // Формулы, пароль, повреждение, несоответствие расширения.
   for (const [file, code] of [['password.xlsx', 'E104'], ['password.xls', 'E104'], ['password.ods', 'E104'], ['corrupt.xlsx', 'E105'], ['empty.xlsx', 'E105'], ['xlsx_named.xls', 'E103'], ['ods_named.xlsx', 'E103'], ['xls_named.ods', 'E103'], ['text_named.xls', 'E103']]) {
-    const r = await core.runCheck({ passport: { path: goodPassport('xlsx') }, dataset: { path: h.caseFile(file) } });
+    const r = await checkFixture({ passport: { path: goodPassport('xlsx') }, dataset: { path: h.caseFile(file) } });
     assert.deepEqual(h.errorCodes(r), [code], file);
     assert.equal(r.diagnostics[0].book, file);
   }
@@ -481,8 +489,8 @@ test('9. Повторный запуск даёт побайтно одинак�
   const job = manualJob('xlsx', 'xlsx');
   const out1 = h.tmpDir();
   const startedAt = new Date(2024, 0, 1, 10, 0, 0);
-  const r1 = await core.runExport(job, { outDir: out1, startedAt });
-  const r2 = await core.runExport(job, { outDir: out1, startedAt: new Date(2025, 5, 5, 12, 30, 0) });
+  const r1 = await exportFixture(job, { outDir: out1, startedAt });
+  const r2 = await exportFixture(job, { outDir: out1, startedAt: new Date(2025, 5, 5, 12, 30, 0) });
   assert.equal(r1.status, 'written');
   assert.equal(r2.status, 'written');
   assert.equal(path.basename(r1.dir), '7701234567-szn-20240101T100000');
@@ -508,13 +516,13 @@ test('9. Повторный запуск даёт побайтно одинак�
     });
   };
   const out3 = h.tmpDir();
-  const r3 = await core.runExport(job, { outDir: out3 }, { fs: failing({ method: 'writeSync', call: 3, code: 'ENOSPC' }) });
+  const r3 = await exportFixture(job, { outDir: out3 }, { fs: failing({ method: 'writeSync', call: 3, code: 'ENOSPC' }) });
   assert.equal(r3.status, 'write-error');
   assert.equal(r3.writeError.code, 'E521');
   assert.deepEqual(fs.readdirSync(out3), [], 'нет ни готового, ни частичного комплекта, временные файлы очищены');
 
   // Отказ при публикации каталога (нет доступа).
-  const r4 = await core.runExport(job, { outDir: out3 }, { fs: failing({ method: 'renameSync', call: 1, code: 'EACCES' }) });
+  const r4 = await exportFixture(job, { outDir: out3 }, { fs: failing({ method: 'renameSync', call: 1, code: 'EACCES' }) });
   assert.equal(r4.status, 'write-error');
   assert.equal(r4.writeError.code, 'E520');
   assert.deepEqual(fs.readdirSync(out3), []);
@@ -522,7 +530,7 @@ test('9. Повторный запуск даёт побайтно одинак�
   // Совпадение секунд даёт новый каталог даже при передаче прежней настройки replace.
   fs.writeFileSync(path.join(r1.dir, 'заметки.txt'), 'посторонний файл');
   const before = h.snapshot(r1.dir);
-  const sameSecond = await core.runExport(job, { outDir: out1, startedAt, replace: true });
+  const sameSecond = await exportFixture(job, { outDir: out1, startedAt, replace: true });
   assert.equal(sameSecond.status, 'written');
   assert.equal(sameSecond.dir, r1.dir + '-2');
   assert.deepEqual(h.snapshot(r1.dir), before);
@@ -533,7 +541,7 @@ test('9. Повторный запуск даёт побайтно одинак�
   const foreignDir = path.join(out5, path.basename(r1.dir));
   fs.mkdirSync(foreignDir);
   fs.writeFileSync(path.join(foreignDir, 'чужой.txt'), 'x');
-  const foreign = await core.runExport(job, { outDir: out5, startedAt });
+  const foreign = await exportFixture(job, { outDir: out5, startedAt });
   assert.equal(foreign.status, 'written');
   assert.equal(foreign.dir, foreignDir + '-2');
   assert.deepEqual(fs.readdirSync(foreignDir), ['чужой.txt']);
@@ -542,9 +550,9 @@ test('9. Повторный запуск даёт побайтно одинак�
   const dir = h.tmpDir();
   const p = path.join(dir, 'Паспорт.xlsx');
   fs.copyFileSync(h.sample('Паспорт-ручной.xlsx'), p);
-  const checked = await core.runCheck({ passport: { path: p }, dataset: { path: h.sample('Таблица.xlsx') } });
+  const checked = await checkFixture({ passport: { path: p }, dataset: { path: h.sample('Таблица.xlsx') } });
   h.patchBook(p, p, { B2: 'Другое название набора' });
-  const stale = await core.runExport({ passport: { path: p }, dataset: { path: h.sample('Таблица.xlsx') } }, { outDir: h.tmpDir(), checked: { passportSha256: checked.sources.passport.sha256, datasetSha256: checked.sources.dataset.sha256 } });
+  const stale = await exportFixture({ passport: { path: p }, dataset: { path: h.sample('Таблица.xlsx') } }, { outDir: h.tmpDir(), checked: { passportSha256: checked.sources.passport.sha256, datasetSha256: checked.sources.dataset.sha256 } });
   assert.equal(stale.status, 'source-changed');
 });
 
@@ -556,7 +564,7 @@ test('метки D и S по времени, ручной приоритет и 
     calls++;
     return { date: firstTime, source: 'ntp', server: '2.ru.pool.ntp.org' };
   };
-  const checked = await core.runCheck(job, { currentTime: fromNtp });
+  const checked = await checkFixture(job, { currentTime: fromNtp });
   assert.equal(calls, 1);
   assert.equal(checked.ok, true, JSON.stringify(checked.diagnostics));
   assert.deepEqual(checked.labels, { D: '20261111T1247', S: '20261111T1247' });
@@ -567,7 +575,7 @@ test('метки D и S по времени, ручной приоритет и 
   assert.equal(h.find(checked, 'W430')[0].cell, 'L2');
 
   const laterTime = new Date(2026, 10, 11, 12, 48, 5);
-  const exported = await core.runExport(job, {
+  const exported = await exportFixture(job, {
     outDir: h.tmpDir(), startedAt: laterTime,
     checked: {
       passportSha256: checked.sources.passport.sha256,
@@ -583,7 +591,7 @@ test('метки D и S по времени, ручной приоритет и 
   assert.equal(exported.result.files.data, checked.files.data);
   assert.equal(path.basename(exported.dir), '7701234567-szn-20261111T124805');
 
-  const manual = await core.runCheck({
+  const manual = await checkFixture({
     ...job, dataLabel: '20240315T1247', structureLabel: '20230110T0000',
     manual: { dataFileName: 'newdata.csv', structureFileName: 'newschema.csv' },
   }, { currentTime: fromNtp });
@@ -594,7 +602,7 @@ test('метки D и S по времени, ручной приоритет и 
   assert.equal(calls, 1, 'с заданными метками время не запрашивается');
 
   const dataset = h.sample('Таблица-10.xlsx');
-  const linked = await core.runCheck(parserJob(parserPassport(h.tmpDir()), dataset, { clockLabel: '' }), { currentTime: fromNtp });
+  const linked = await checkFixture(parserJob(parserPassport(h.tmpDir()), dataset, { clockLabel: '' }), { currentTime: fromNtp });
   assert.equal(linked.ok, true, JSON.stringify(linked.diagnostics));
   assert.deepEqual(linked.labels, { D: '20240315T0000', S: '20230110T0000' });
   assert.deepEqual(linked.labelSources, { D: 'passport', S: 'passport' });
@@ -607,7 +615,7 @@ test('H, P2 и Q2 принимают каталог с /, пустые P2 и Q2 
   const clockLabel = '20261111T1247';
   for (const [name, P2, Q2] of [['catalog.xlsx', h.BASE, h.BASE], ['empty.xlsx', null, null]]) {
     const passport = parserPassport(dir, { H2: h.BASE, P2, Q2 }, name);
-    const result = await core.runCheck(parserJob(passport, dataset, { clockLabel, baseUrl: '' }));
+    const result = await checkFixture(parserJob(passport, dataset, { clockLabel, baseUrl: '' }));
     assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
     const dataKey = 'data-20261111T1247-structure-20261111T1247';
     const structureKey = 'structure-20261111T1247';
@@ -625,14 +633,14 @@ test('адрес без / и ссылки хранилища сохраняют�
   const structureUrl = 'https://example.ru/storage?id=structure#download';
   const passport = parserPassport(dir, { H2: dataUrl, P2: null, Q2: structureUrl });
   const job = parserJob(passport, dataset, { baseUrl: '', clockLabel: '20261111T1247' });
-  const result = await core.runCheck(job);
+  const result = await checkFixture(job);
   assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
   const meta = Object.fromEntries(readCsv(result.artifacts.passport.toString('utf8')));
   assert.equal(meta['data-20261111T1247-structure-20261111T1247'], dataUrl);
   assert.equal(meta['structure-20261111T1247'], structureUrl);
 
   const storage = parserPassport(dir, { H2: 'https://example.ru/storage?id=data', P2: null, Q2: null }, 'without-q.xlsx');
-  const withoutQ = await core.runCheck({ ...job, passport: { path: storage } });
+  const withoutQ = await checkFixture({ ...job, passport: { path: storage } });
   assert.equal(withoutQ.ok, true, JSON.stringify(withoutQ.diagnostics));
   const generated = Object.fromEntries(readCsv(withoutQ.artifacts.passport.toString('utf8')));
   assert.equal(generated['structure-20261111T1247'], 'https://example.ru/structure-20261111T1247.csv');
@@ -657,7 +665,7 @@ test('прошлые версии в P3 и Q3, остановка на проп�
     Q3: 'structure-2024-09-28,' + storedStructure,
     P5: ignoredData, Q5: ignoredStructure,
   });
-  const result = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), {
+  const result = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), {
     clockLabel: '20261111T1247', baseUrl: '',
     historyKeys: 'structure-2026-09-28,' + extraStructure + '\n' + extraData + ' = ' + extraKey,
   }));
@@ -680,8 +688,8 @@ test('текущая версия всегда даёт обе записи: п�
   const withLink = parserPassport(dir, { H2: h.BASE, P2: null, Q2: current, Q3: prior });
   const withoutLink = parserPassport(dir, { H2: h.BASE, P2: null, Q2: null, Q3: prior }, 'empty-q2.xlsx');
   const config = { clockLabel: '20261111T1247', baseUrl: '', manual: { dataFileName: 'custom', structureFileName: 'custom' } };
-  const fresh = await core.runCheck(parserJob(withLink, dataset, config));
-  const auto = await core.runCheck(parserJob(withoutLink, dataset, config));
+  const fresh = await checkFixture(parserJob(withLink, dataset, config));
+  const auto = await checkFixture(parserJob(withoutLink, dataset, config));
   assert.equal(fresh.ok, true, JSON.stringify(fresh.diagnostics));
   assert.equal(auto.ok, true, JSON.stringify(auto.diagnostics));
   assert.equal(fresh.labels.S, '20261111T1247');
@@ -704,7 +712,7 @@ test('текущая версия всегда даёт обе записи: п�
   // история переносится, обе записи текущей версии добавляются.
   const priorData = h.BASE + 'data-20230110T0000-structure-20230110T0000.csv';
   const bare = parserPassport(dir, { H2: h.BASE, P2: null, Q2: null }, 'history-in-params.xlsx');
-  const fromParams = await core.runCheck(parserJob(bare, dataset, { ...config, historyKeys: `data-20230110T0000-structure-20230110T0000,${priorData}\nstructure-20230110T0000,${prior}` }));
+  const fromParams = await checkFixture(parserJob(bare, dataset, { ...config, historyKeys: `data-20230110T0000-structure-20230110T0000,${priorData}\nstructure-20230110T0000,${prior}` }));
   assert.equal(fromParams.ok, true, JSON.stringify(fromParams.diagnostics));
   const paramRows = readCsv(fromParams.artifacts.passport.toString('utf8')).filter((r) => /^(data|structure)-/.test(r[0]));
   assert.deepEqual(paramRows, [
@@ -714,7 +722,7 @@ test('текущая версия всегда даёт обе записи: п�
     ['structure-20230110T0000', prior],
   ]);
 
-  const withBase = await core.runCheck(parserJob(withLink, dataset, { ...config, baseUrl: h.BASE }));
+  const withBase = await checkFixture(parserJob(withLink, dataset, { ...config, baseUrl: h.BASE }));
   assert.equal(withBase.ok, true, JSON.stringify(withBase.diagnostics));
   assert.equal(Object.fromEntries(readCsv(withBase.artifacts.passport.toString('utf8')))['structure-20261111T1247'], current);
 });
@@ -725,7 +733,7 @@ test('1.2.2: каталоги P2 и Q2 могут отличаться от H и
   const q2 = h.BASE + 'schemas/';
   const baseUrl = 'https://example.ru/publication/';
   const passport = parserPassport(dir, { H2: h.BASE.slice(0, -1), P2: p2, Q2: q2, J2: h.BASE + 'older.xsd' });
-  const result = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), {
+  const result = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), {
     baseUrl, clockLabel: '20261111T1247',
   }));
   assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
@@ -743,7 +751,7 @@ test('1.2.2: H без / даёт выбор, режим каталога и ре
   const job = parserJob(passport, h.sample('Таблица-10.xlsx'), { baseUrl: '', clockLabel: '20261111T1247' });
   for (const scenario of ['parser', 'manual']) {
     for (const mode of ['', 'file', 'dir']) {
-      const result = await core.runCheck({ ...job, scenario, dataUrlMode: mode });
+      const result = await checkFixture({ ...job, scenario, dataUrlMode: mode });
       assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
       assert.deepEqual(result.dataUrlChoice, { cell: 'H2', url: address, mode });
       const data = 'data-20261111T1247-structure-20261111T1247';
@@ -770,7 +778,7 @@ test('1.2.2: P2 и Q2 с собственными URL сохраняют ста�
     [h.BASE + 'sznd.csv', h.BASE + 'szns.csv'],
   ].entries()) {
     const passport = parserPassport(dir, { H2: h.BASE.slice(0, -1), P2: dataUrl, Q2: structureUrl }, 'links-' + index + '.xlsx');
-    const result = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), {
+    const result = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), {
       scenario: 'manual', clockLabel: '20261111T1247', baseUrl: '',
       manual: { dataFileName: 'customdata', structureFileName: 'customschema' },
     }));
@@ -793,7 +801,7 @@ test('1.2.2: версионное имя P2 задаёт метки раньше
   const passport = parserPassport(dir, {
     H2: h.BASE + 'data-20240314T0000-structure-20230109T0000.csv', P2: p2, Q2: null,
   });
-  const result = await core.runCheck(parserJob(passport, h.sample('Таблица-10.xlsx'), { clockLabel: '', baseUrl: '' }), {
+  const result = await checkFixture(parserJob(passport, h.sample('Таблица-10.xlsx'), { clockLabel: '', baseUrl: '' }), {
     currentTime: async () => assert.fail('версионное имя P2 должно задавать обе метки'),
   });
   assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
@@ -818,7 +826,7 @@ test('1.2.2: при пустой Q2 ссылка J и опубликованна
     ['base.xlsx', 'Описание структуры', null, baseUrl + 'structure-20230110T0000.csv'],
   ];
   for (const [name, J2, Q3, expected] of cases) {
-    const result = await core.runCheck(parserJob(make(name, J2, Q3), h.sample('Таблица-10.xlsx'), {
+    const result = await checkFixture(parserJob(make(name, J2, Q3), h.sample('Таблица-10.xlsx'), {
       clockLabel: '20261111T1247', structureLabel: '20230110T0000',
       baseUrl, passportUrl: 'https://example.ru/passports/meta.csv',
     }));
@@ -828,7 +836,7 @@ test('1.2.2: при пустой Q2 ссылка J и опубликованна
     assert.equal(result.registry.url, 'https://example.ru/passports/meta.csv');
     assert.ok(!h.codes(result).some(code => ['W433', 'W434'].includes(code)));
   }
-  const conflict = await core.runCheck(parserJob(make('conflicting-history.xlsx', fromJ, old), h.sample('Таблица-10.xlsx'), {
+  const conflict = await checkFixture(parserJob(make('conflicting-history.xlsx', fromJ, old), h.sample('Таблица-10.xlsx'), {
     clockLabel: '20261111T1247', structureLabel: '20230110T0000', baseUrl,
   }));
   assert.deepEqual(h.errorCodes(conflict), ['E416']);
@@ -846,7 +854,7 @@ test('1.3.0: без паспорта формируются шесть файл�
     historyKeys: 'structure-20230110T0000,' + h.BASE + 'structure-20230110T0000.csv',
     previousStructurePath: path.join(out, 'нет-такого-файла.csv'),
   };
-  const checked = await core.runCheck(job);
+  const checked = await checkFixture(job);
   assert.equal(checked.ok, true, JSON.stringify(checked.diagnostics));
   assert.equal(checked.mode, core.MODE_DATA);
   assert.deepEqual(checked.formats, ['csv', 'xml', 'json']);
@@ -859,7 +867,7 @@ test('1.3.0: без паспорта формируются шесть файл�
     'szn-20261111T1247-szn_structure-20261111T1247.json', 'szn_structure-20261111T1247.json',
   ]);
 
-  const res = await core.runExport(job, { outDir: out, startedAt: new Date(2026, 10, 11, 12, 47, 35), checked: { datasetSha256: checked.sources.dataset.sha256, clockLabel: '20261111T1247' } });
+  const res = await exportFixture(job, { outDir: out, startedAt: new Date(2026, 10, 11, 12, 47, 35), checked: { datasetSha256: checked.sources.dataset.sha256, clockLabel: '20261111T1247' } });
   assert.equal(res.status, 'written', JSON.stringify(res.result && res.result.diagnostics));
   assert.equal(path.basename(res.dir), 'szn-20261111T124735', 'каталог назван по основе имени файла набора');
   const kit = readKit(res.dir);
@@ -869,7 +877,7 @@ test('1.3.0: без паспорта формируются шесть файл�
   for (const format of core.FORMATS) {
     const edits = format === 'csv' ? {} : { I2: format.toUpperCase() };
     const passport = h.patchBook(h.sample('Паспорт-ручной.xlsx'), path.join(out, `паспорт-${format}.xlsx`), edits);
-    const full = await core.runCheck({ format, scenario: 'manual', passport: { path: passport }, dataset: job.dataset, manual: job.manual, clockLabel: job.clockLabel });
+    const full = await checkFixture({ format, scenario: 'manual', passport: { path: passport }, dataset: job.dataset, manual: job.manual, clockLabel: job.clockLabel });
     assert.equal(full.ok, true, JSON.stringify(full.diagnostics));
     assert.ok(kit[full.files.data].equals(full.artifacts.data), `набор ${format}`);
     assert.ok(kit[full.files.structure].equals(full.artifacts.structure), `структура ${format}`);
@@ -883,33 +891,34 @@ test('1.3.0: без паспорта формируются шесть файл�
 
 test('1.3.0: без паспорта действуют метки и имена из параметров, ошибки набора блокируют все файлы', async () => {
   const dataset = { path: h.sample('Таблица.xlsx') };
-  const labelled = await core.runCheck({ dataset, dataLabel: '20240315T1247', structureLabel: '20230110T0000' });
+  const labelled = await checkFixture({ dataset, dataLabel: '20240315T1247', structureLabel: '20230110T0000' });
   assert.equal(labelled.ok, true, JSON.stringify(labelled.diagnostics));
   assert.equal(labelled.clock, null, 'обе метки заданы — время не запрашивается');
   assert.deepEqual(labelled.outputs.filter((o) => o.format === 'xml').map((o) => o.name), ['data-20240315T1247-structure-20230110T0000.xml', 'structure-20230110T0000.xsd']);
 
   // Метка D раньше текущего времени — структура получает ту же метку.
-  const older = await core.runCheck({ dataset, dataLabel: '20240315T1247', clockLabel: '20261111T1247' });
+  const older = await checkFixture({ dataset, dataLabel: '20240315T1247', clockLabel: '20261111T1247' });
   assert.deepEqual(older.labels, { D: '20240315T1247', S: '20240315T1247' });
   assert.deepEqual(older.labelSources, { D: 'manual', S: 'data' });
 
-  assert.deepEqual(h.errorCodes(await core.runCheck({ dataset, dataLabel: '2024-03-15', clockLabel: '20261111T1247' })), ['E411']);
-  assert.deepEqual(h.errorCodes(await core.runCheck({ dataset, dataLabel: '20240315T0000', structureLabel: '20240316T0000' })), ['E413']);
-  assert.deepEqual(h.errorCodes(await core.runCheck({ dataset, manual: { dataFileName: 'a/b' }, clockLabel: '20261111T1247' })), ['E501']);
+  assert.deepEqual(h.errorCodes(await checkFixture({ dataset, dataLabel: '2024-03-15', clockLabel: '20261111T1247' })), ['E411']);
+  assert.deepEqual(h.errorCodes(await checkFixture({ dataset, dataLabel: '20240315T0000', structureLabel: '20240316T0000' })), ['E413']);
+  assert.deepEqual(h.errorCodes(await checkFixture({ dataset, manual: { dataFileName: 'a/b' }, clockLabel: '20261111T1247' })), ['E501']);
 
   // Одна запись при минимуме две: файлы не формируются ни в одном формате.
   const dir = h.tmpDir();
   const single = path.join(dir, 'одна-запись.xlsx');
-  h.makeBook(single, [['Название', 'Адрес'], ['Name', 'Address'], ['Центр', 'Москва']]);
-  const short = await core.runCheck({ dataset: { path: single }, clockLabel: '20261111T1247' });
+  h.makeBook(single, [['Название', 'Адрес'], ['Центр', 'Москва']]);
+  const singleJob = { dataset: { path: single }, templates: h.templatesFromRows(['Название', 'Адрес'], ['Name', 'Address']), clockLabel: '20261111T1247' };
+  const short = await checkFixture(singleJob);
   assert.deepEqual(h.errorCodes(short), ['E307']);
   assert.equal(short.artifacts, null);
-  const blocked = await core.runExport({ dataset: { path: single }, clockLabel: '20261111T1247' }, { outDir: dir });
+  const blocked = await exportFixture(singleJob, { outDir: dir });
   assert.equal(blocked.status, 'invalid');
   assert.deepEqual(fs.readdirSync(dir), ['одна-запись.xlsx']);
 
   // Набор данных обязателен в любом режиме.
-  assert.deepEqual(h.errorCodes(await core.runCheck({ clockLabel: '20261111T1247' })), ['E101']);
+  assert.deepEqual(h.errorCodes(await checkFixture({ clockLabel: '20261111T1247' })), ['E101']);
 });
 
 test('10. Без паспорта ODS, XLS и XLSX дают одинаковые шесть файлов и проверяемый отчёт', async (t) => {
@@ -917,7 +926,7 @@ test('10. Без паспорта ODS, XLS и XLSX дают одинаковые
   t.after(() => fs.rmSync(out, { recursive: true, force: true }));
   let reference;
   for (const ext of EXTS) {
-    const res = await core.runExport({ dataset: { path: h.sample(`Таблица.${ext}`) }, clockLabel: CLOCK_LABEL }, { outDir: out });
+    const res = await exportFixture({ dataset: { path: h.sample(`Таблица.${ext}`) }, clockLabel: CLOCK_LABEL }, { outDir: out });
     assert.equal(res.status, 'written', `${ext}: ${JSON.stringify(res.result?.diagnostics)}`);
     const kit = readKit(res.dir);
     const report = kit['validation-report.txt'].toString('utf8');
@@ -937,19 +946,19 @@ test('11. Без паспорта проверяются текстовые ст
   const dir = h.tmpDir();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const valid = h.makeBook(path.join(dir, 'коды.xlsx'), [
-    ['Локальный код', 'Описание'], ['Code', 'Description'], [12, 'Москва'], ['007', 'Аша'],
+    ['Локальный код', 'Описание'], [12, 'Москва'], ['007', 'Аша'],
   ]);
-  const job = { dataset: { path: valid }, clockLabel: CLOCK_LABEL };
-  assert.equal((await core.runCheck(job)).ok, true);
-  const textOnly = await core.runCheck({ ...job, textColumns: 'A' });
+  const job = { dataset: { path: valid }, templates: h.templatesFromRows(['Локальный код', 'Описание'], ['Code', 'Description']), clockLabel: CLOCK_LABEL };
+  assert.equal((await checkFixture(job)).ok, true);
+  const textOnly = await checkFixture({ ...job, textColumns: 'A' });
   assert.equal(textOnly.ok, false);
-  assert.ok(textOnly.diagnostics.some(d => d.level === 'error' && d.cell === 'A3'));
+  assert.ok(textOnly.diagnostics.some(d => d.level === 'error' && d.cell === 'A2'));
   assert.equal(textOnly.artifacts, null);
 
-  const badXml = h.patchBook(valid, path.join(dir, 'xml.xlsx'), { B3: 'Недопустимый символ\u0002' });
-  const blocked = await core.runExport({ ...job, dataset: { path: badXml }, format: 'csv' }, { outDir: dir });
+  const badXml = h.patchBook(valid, path.join(dir, 'xml.xlsx'), { B2: 'Недопустимый символ\u0002' });
+  const blocked = await exportFixture({ ...job, dataset: { path: badXml }, format: 'csv' }, { outDir: dir });
   assert.equal(blocked.status, 'invalid');
-  assert.deepEqual(h.find(blocked.result, 'E116').map(d => d.cell), ['B3']);
+  assert.deepEqual(h.find(blocked.result, 'E116').map(d => d.cell), ['B2']);
   assert.equal(blocked.result.artifacts, null);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['xml.xlsx', 'коды.xlsx'].sort());
 });
@@ -960,7 +969,7 @@ test('12. Без паспорта выгрузка сохраняет время
   const dataset = path.join(out, 'Набор.xlsx');
   fs.copyFileSync(h.sample('Таблица.xlsx'), dataset);
   const job = { dataset: { path: dataset } };
-  const checked = await core.runCheck(job, {
+  const checked = await checkFixture(job, {
     currentTime: async () => ({ date: new Date(2026, 10, 12, 13, 8), source: 'ntp', server: '0.ru.pool.ntp.org' }),
   });
   assert.equal(checked.ok, true, JSON.stringify(checked.diagnostics));
@@ -970,8 +979,8 @@ test('12. Без паспорта выгрузка сохраняет время
     checked: { datasetSha256: checked.sources.dataset.sha256, clockLabel: checked.clock.label, clockSource: checked.clock.source, clockServer: checked.clock.server },
   };
   const hooks = { currentTime: async () => assert.fail('выгрузка должна использовать время проверки') };
-  const first = await core.runExport(job, opts, hooks);
-  const repeat = await core.runExport(job, opts, hooks);
+  const first = await exportFixture(job, opts, hooks);
+  const repeat = await exportFixture(job, opts, hooks);
   assert.equal(first.status, 'written');
   assert.equal(repeat.status, 'written');
   assert.notEqual(first.dir, repeat.dir);
@@ -980,7 +989,7 @@ test('12. Без паспорта выгрузка сохраняет время
   assert.deepEqual(repeat.files.filter(f => f.name !== 'validation-report.txt'), first.files.filter(f => f.name !== 'validation-report.txt'));
   h.patchBook(dataset, dataset, { A3: 'Новое значение' });
   const before = fs.readdirSync(out).sort();
-  const stale = await core.runExport(job, opts, hooks);
+  const stale = await exportFixture(job, opts, hooks);
   assert.equal(stale.status, 'source-changed');
   assert.match(stale.message, /Набор\.xlsx/);
   assert.deepEqual(fs.readdirSync(out).sort(), before);
@@ -992,7 +1001,7 @@ test('13. CLI без паспорта формирует все форматы �
   const { execFileSync } = require('node:child_process');
   const output = execFileSync(process.execPath, [
     path.join(__dirname, '..', 'src', 'cli.js'), 'export', '--dataset', h.sample('Таблица.xls'), '--out', out,
-    '--format', 'xml', '--scenario', 'parser', '--base-url', 'некорректный адрес',
+    '--template', h.sample('Шаблоны.ods'), '--format', 'xml', '--scenario', 'parser', '--base-url', 'некорректный адрес',
     '--data-name', 'services', '--structure-name', 'columns', '--data-label', '20240315T1247', '--structure-label', '20230110T0000',
   ], { encoding: 'utf8' });
   assert.match(output, /Файлы набора и структуры сформированы/);
@@ -1004,4 +1013,74 @@ test('13. CLI без паспорта формирует все форматы �
     'services-20240315T1247-columns-20230110T0000.xml', 'columns-20230110T0000.xsd',
     'services-20240315T1247-columns-20230110T0000.json', 'columns-20230110T0000.json', 'validation-report.txt',
   ].sort());
+});
+
+test('14. Без паспорта выгружаются только форматы с шаблонами', async (t) => {
+  const out = h.tmpDir();
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const dataset = h.makeBook(path.join(out, 'набор.xlsx'), [['Название', 'Код'], ['Первый', '007'], ['Второй', '008']]);
+  const templates = h.templatesFromRows(['Название', 'Код'], ['Name', 'Code']);
+  const job = { dataset: { path: dataset }, clockLabel: CLOCK_LABEL };
+  assert.deepEqual(h.errorCodes(await core.runCheck(job)), ['E601']);
+  for (const formats of [['csv'], ['xml'], ['json'], ['xml', 'json'], ['csv', 'xml', 'json']]) {
+    const selected = Object.fromEntries(formats.map(format => [format, templates[format]]));
+    const result = await core.runExport({ ...job, format: 'csv', templates: selected }, { outDir: out });
+    assert.equal(result.status, 'written', JSON.stringify(result.result?.diagnostics));
+    assert.deepEqual(result.result.formats, formats);
+    assert.equal(result.result.counts.records, 2, 'строка 2 — первая запись');
+    assert.deepEqual(fs.readdirSync(result.dir).sort(), [...result.result.outputs.map(item => item.name), 'validation-report.txt'].sort());
+    assert.equal(result.result.outputs.length, formats.length * 2);
+    assert.ok(result.result.outputs.every(item => item.name !== 'meta.csv'));
+  }
+});
+
+test('15. С паспортом требуется только шаблон выбранного формата', async () => {
+  const { csv, xml } = h.withSampleTemplates({}).templates;
+  const job = manualJob('xlsx', 'xlsx');
+  assert.deepEqual(h.errorCodes(await core.runCheck({ ...job, templates: { xml } })), ['E601']);
+  const good = await core.runCheck({ ...job, templates: { csv, xml: [['invalid name'], ['Другое'], ['Other']] } });
+  assert.equal(good.ok, true, JSON.stringify(good.diagnostics));
+  assert.match(good.artifacts.passport.toString(), /format,csv/);
+  assert.ok(!h.codes(good).includes('W611'));
+});
+
+test('16. W610 при одинаковых наименованиях и W611 при разных, экспорт использует свои имена и описания', async (t) => {
+  const out = h.tmpDir();
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const dataset = h.makeBook(path.join(out, 'набор.xlsx'), [['Входное имя', 'Код'], ['Первый', '007'], ['Второй', '008']]);
+  const job = { dataset: { path: dataset }, clockLabel: CLOCK_LABEL };
+  const templates = h.templatesFromRows(['Общее имя', 'Код'], ['Common name', 'Code']);
+  const shared = await core.runCheck({ ...job, templates });
+  assert.equal(shared.ok, true, JSON.stringify(shared.diagnostics));
+  assert.deepEqual(h.find(shared, 'W610').map(item => item.cell), ['A1']);
+  assert.equal(h.find(shared, 'W611').length, 0);
+  const distinct = await core.runCheck({ ...job, templates: {
+    csv: [['Имя CSV', 'Код'], ['CSV name', 'Code']],
+    json: [['service', ''], ['Имя JSON', 'Код'], ['JSON name', 'Code']],
+    xml: [['услуга', ''], ['Имя XML', 'Код'], ['XML name', 'Code']],
+  } });
+  assert.equal(distinct.ok, true, JSON.stringify(distinct.diagnostics));
+  assert.equal(h.find(distinct, 'W611').length, 1);
+  assert.equal(h.find(distinct, 'W610').length, 0);
+  assert.deepEqual(readCsv(distinct.artifacts.csv.data.toString()), [['Имя CSV', 'Код'], ['Первый', '007'], ['Второй', '008']]);
+  assert.deepEqual(readCsv(distinct.artifacts.csv.structure.toString())[1], ['Имя CSV', 'CSV name', 'Имя CSV', 'string']);
+  assert.deepEqual(JSON.parse(distinct.artifacts.json.data.toString())[0], { service: 'Первый', f002: '007' });
+  assert.deepEqual(JSON.parse(distinct.artifacts.json.structure.toString()).items.properties.service, { title: 'Имя JSON', description: 'JSON name', type: 'string' });
+  assert.deepEqual(readXmlRecords(distinct.artifacts.xml.data.toString()).records[0], [['услуга', 'Первый'], ['f002', '007']]);
+  assert.match(distinct.artifacts.xml.structure.toString(), /<xs:documentation xml:lang="ru">Имя XML<\/xs:documentation>/);
+  assert.match(distinct.artifacts.xml.structure.toString(), /<xs:documentation xml:lang="en">XML name<\/xs:documentation>/);
+});
+
+test('17. Ошибка числа полей одного шаблона блокирует пакет целиком', async (t) => {
+  const out = h.tmpDir();
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const dataset = h.makeBook(path.join(out, 'набор.xlsx'), [['Название', 'Код'], ['Первый', '007'], ['Второй', '008']]);
+  const result = await core.runExport({ dataset: { path: dataset }, clockLabel: CLOCK_LABEL, templates: {
+    csv: [['Название', 'Код'], ['Name', 'Code']],
+    json: [['name'], ['Название'], ['Name']],
+  } }, { outDir: out });
+  assert.equal(result.status, 'invalid');
+  assert.deepEqual(h.errorCodes(result.result), ['E607']);
+  assert.match(h.find(result.result, 'E607')[0].rule, /JSON/);
+  assert.deepEqual(fs.readdirSync(out), ['набор.xlsx']);
 });

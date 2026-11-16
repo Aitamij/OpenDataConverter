@@ -10,6 +10,37 @@
   const LEVEL_TEXT = { error: 'Ошибка', warning: 'Предупреждение' };
   const MAIN_DIAG_LIMIT = 30;
 
+  /**
+   * Строки шаблона набора данных по форматам (как в src/core/template.js):
+   * столбец шаблона — столбец набора данных, строки — характеристики поля.
+   */
+  const TEMPLATE_FORMATS = ['csv', 'json', 'xml'];
+  const TEMPLATE_ROWS = {
+    csv: [
+      { label: 'russian description', hint: 'русское наименование поля' },
+      { label: 'english description', hint: 'английское описание поля' },
+    ],
+    json: [
+      { label: 'имя', hint: 'имя свойства; пусто — f001, f002…' },
+      { label: 'title', hint: 'русское наименование поля' },
+      { label: 'description', hint: 'английское описание поля' },
+    ],
+    xml: [
+      { label: 'name', hint: '<xs:element name="…">; пусто — f001, f002…' },
+      { label: 'xs:documentation xml:lang="ru"', hint: 'русское наименование поля' },
+      { label: 'xs:documentation xml:lang="en"', hint: 'английское описание поля' },
+    ],
+  };
+  const TEMPLATE_NOTE = {
+    csv: 'Шаблон CSV: русское наименование поля — заголовок столбца в файле набора и в структуре, английское описание — в структуре. Обе строки обязательны для каждого поля.',
+    json: 'Шаблон JSON: имя — ключ свойства в файле набора и в JSON Schema; title и description — наименование и описание поля в JSON Schema. Пустое имя заменяется на f001, f002… по номеру столбца.',
+    xml: 'Шаблон XML: name — имя элемента в файле набора и в XSD (<xs:element name="…" type="xs:string">); две строки документации — наименование и описание поля. Пустое имя заменяется на f001, f002… по номеру столбца.',
+  };
+  const MAX_TEMPLATE_FIELDS = 500;
+  /** Столько пустых столбцов показывает редактор для незаполненного шаблона. */
+  const TEMPLATE_BLANK_COLUMNS = 2;
+  const emptyTemplates = () => ({ csv: [[], []], json: [[], [], []], xml: [[], [], []] });
+
   const emptyBook = () => ({ path: '', fileName: '', kind: '', loading: false, ok: false, error: null, sheets: [], suitable: [], sheet: '' });
 
   const state = {
@@ -17,6 +48,8 @@
     dataset: emptyBook(),
     format: 'csv',
     outDir: '',
+    // Шаблоны набора данных по форматам: строки таблицы шаблона (см. TEMPLATE_ROWS).
+    templates: emptyTemplates(),
     params: {
       scenario: 'manual',
       dataFileName: '',
@@ -49,6 +82,37 @@
    */
   const dataOnly = () => state.passport.path === '';
   const ALL_FORMATS = ['csv', 'xml', 'json'];
+
+  // ── Шаблоны набора данных ────────────────────────────────────────────────
+
+  /** Номер столбца (с нуля) → буквы A, B, …, AA, как в табличном редакторе. */
+  function colName(c) {
+    let name = '';
+    for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+    return name;
+  }
+
+  /** Шаблон без пустых столбцов в конце; строки одинаковой длины, ячейки без крайних пробелов. */
+  function trimTemplate(format, rows) {
+    const nrows = TEMPLATE_ROWS[format].length;
+    const source = Array.from({ length: nrows }, (_, r) => (Array.isArray(rows && rows[r]) ? rows[r].map((v) => (typeof v === 'string' ? v.trim() : '')) : []));
+    let ncols = 0;
+    for (const row of source) {
+      for (let c = row.length - 1; c >= ncols; c--) {
+        if (row[c].trim() !== '') {
+          ncols = c + 1;
+          break;
+        }
+      }
+    }
+    ncols = Math.min(ncols, MAX_TEMPLATE_FIELDS);
+    return source.map((row) => Array.from({ length: ncols }, (_, c) => row[c] || ''));
+  }
+  const trimTemplates = (templates) => Object.fromEntries(TEMPLATE_FORMATS.map((f) => [f, trimTemplate(f, templates && templates[f])]));
+  const templateFields = (format, templates = state.templates) => (templates[format] && templates[format][0] ? templates[format][0].length : 0);
+  /** Форматы с заданными шаблонами в порядке записи файлов: CSV, XML, JSON. */
+  const templateFormats = () => ALL_FORMATS.filter((f) => templateFields(f) > 0);
+  const formatList = (formats) => formats.map((f) => f.toUpperCase()).join(', ');
 
   // ── Вспомогательные функции построения разметки ──────────────────────────
 
@@ -99,6 +163,7 @@
         scenario: 'manual',
         passport: { path: '', sheet: '' },
         dataset: { path: state.dataset.path, sheet: state.dataset.sheet },
+        templates: state.templates,
         textColumns: p.textColumns,
         manual: { dataFileName: p.dataFileName, structureFileName: p.structureFileName },
         dataLabel: p.dataLabel,
@@ -110,6 +175,7 @@
       scenario: p.scenario,
       passport: { path: state.passport.path, sheet: state.passport.sheet },
       dataset: { path: state.dataset.path, sheet: state.dataset.sheet },
+      templates: state.templates,
       textColumns: p.textColumns,
       manual: { dataFileName: p.dataFileName, structureFileName: p.structureFileName },
       baseUrl: p.scenario === 'parser' ? p.baseUrl : '',
@@ -124,7 +190,9 @@
   }
 
   const bookReady = (b) => b.ok && b.sheet !== '';
-  const canCheck = () => !busy() && bookReady(state.dataset) && (dataOnly() || bookReady(state.passport));
+  /** Шаблон, без которого проверка невозможна: без паспорта — любой, с паспортом — выбранного формата. */
+  const templateReady = () => (dataOnly() ? templateFormats().length > 0 : templateFields(state.format) > 0);
+  const canCheck = () => !busy() && bookReady(state.dataset) && (dataOnly() || bookReady(state.passport)) && templateReady();
   /** После нажатия «Сформировать комплект» повторный запуск блокируется на это время. */
   const EXPORT_LOCK_MS = 3000;
   let exportLockUntil = 0;
@@ -271,26 +339,41 @@
   function render() {
     const isBusy = busy();
     const noPassport = dataOnly();
+    renderTemplateSummary();
     renderBook('dataset');
     renderBook('passport');
     renderPassportNote();
     $('btn-passport-clear').hidden = noPassport;
     $('passport-hint').hidden = !noPassport;
 
-    // Формат: без паспорта недоступен — файлы формируются во всех форматах.
+    // Формат: без паспорта недоступен — файлы формируются в форматах с заданными шаблонами.
+    for (const option of $('format').options) {
+      option.textContent = option.value.toUpperCase() + (templateFields(option.value) > 0 ? '' : ' — шаблон не задан');
+    }
     $('format').value = state.format;
     $('step-format').classList.toggle('is-off', noPassport);
     const names = fileNamesPreview();
-    $('format-hint').textContent = noPassport
-      ? `Доступен после выбора паспорта. Без паспорта файлы формируются во всех форматах: набор — ${names.dataStem} (.csv, .xml, .json), структура — ${names.structureStem} (.csv, .xsd, .json).`
-      : `Файл набора: ${names.data} · файл структуры: ${names.structure} · паспорт: ${names.passport}`;
+    const formats = templateFormats();
+    const dataExts = formats.map((f) => '.' + f).join(', ');
+    const structExts = formats.map((f) => '.' + STRUCTURE_EXT[f]).join(', ');
+    if (!noPassport) {
+      $('format-hint').textContent = templateFields(state.format) > 0
+        ? `Файл набора: ${names.data} · файл структуры: ${names.structure} · паспорт: ${names.passport}`
+        : `Шаблон формата ${state.format.toUpperCase()} не задан: заполните его в редакторе шаблона (шаг 1) или выберите другой формат.`;
+    } else if (formats.length) {
+      $('format-hint').textContent = `Доступен после выбора паспорта. Без паспорта файлы формируются в форматах, для которых заданы шаблоны (${formatList(formats)}): набор — ${names.dataStem} (${dataExts}), структура — ${names.structureStem} (${structExts}).`;
+    } else {
+      $('format-hint').textContent = 'Доступен после выбора паспорта. Без паспорта файлы формируются в форматах, для которых заданы шаблоны; сейчас не задан ни один.';
+    }
 
     // Папка результата
     if ($('out-dir').value !== state.outDir) $('out-dir').value = state.outDir;
     const r = state.result;
     const kitName = r && r.registry && r.registry.identifier ? r.kitDirName : null;
     if (noPassport) {
-      $('out-hint').textContent = `Каждая выгрузка создаёт новый каталог «${names.dataBase}-<дата и время>» с шестью файлами набора и структуры (CSV, XML, JSON) и отчётом ${names.report}.`;
+      $('out-hint').textContent = formats.length
+        ? `Каждая выгрузка создаёт новый каталог «${names.dataBase}-<дата и время>» с файлами набора и структуры (${formatList(formats)}; файлов: ${formats.length * 2}) и отчётом ${names.report}.`
+        : `Каждая выгрузка создаёт новый каталог «${names.dataBase}-<дата и время>» с файлами набора и структуры и отчётом ${names.report}.`;
     } else {
       $('out-hint').textContent = kitName
         ? `Каждая выгрузка создаёт новый каталог «${kitName}-<дата и время>» с файлами: ${names.passport}, ${names.data}, ${names.structure}, ${names.report}.`
@@ -304,7 +387,7 @@
     if (p.textColumns) summary.push(`текстовые столбцы: ${p.textColumns}`);
     $('params-summary').textContent = summary.join(' · ');
 
-    for (const id of ['btn-passport', 'btn-passport-clear', 'btn-dataset', 'btn-out', 'out-dir', 'btn-params']) $(id).disabled = isBusy;
+    for (const id of ['btn-template', 'btn-passport', 'btn-passport-clear', 'btn-dataset', 'btn-out', 'out-dir', 'btn-params']) $(id).disabled = isBusy;
     $('format').disabled = isBusy || noPassport;
     $('btn-export').textContent = noPassport ? 'Сформировать файлы' : 'Сформировать комплект';
 
@@ -323,16 +406,18 @@
   function actionsHint() {
     const noPassport = dataOnly();
     const what = noPassport ? 'файлы набора и структуры' : 'комплект';
+    if (templateFormats().length === 0) return 'Задайте шаблон набора данных: «Редактор шаблона…» в шаге 1. По шаблону программа принимает набор данных.';
     if (!state.dataset.path) return 'Выберите книгу набора данных. Паспорт необязателен: без него формируются только файлы набора и структуры.';
     if (state.passport.loading || state.dataset.loading) return 'Чтение книги…';
     if (state.passport.error || state.dataset.error) return state.passport.error && !state.dataset.error ? 'Выберите другую книгу паспорта, исправьте исходный файл или уберите паспорт.' : 'Выберите другую книгу или исправьте исходный файл.';
     if (!bookReady(state.dataset) || (!noPassport && !bookReady(state.passport))) return 'Выберите лист книги.';
+    if (!templateReady()) return `Шаблон формата ${state.format.toUpperCase()} не задан: заполните его в редакторе шаблона или выберите формат, для которого шаблон задан (${formatList(templateFormats())}).`;
     if (state.phase === 'idle') {
       return noPassport
-        ? 'Паспорт не выбран: будут сформированы только файлы набора и структуры в форматах CSV, XML и JSON. Нажмите «Проверить».'
+        ? `Паспорт не выбран: будут сформированы только файлы набора и структуры в форматах с заданными шаблонами — ${formatList(templateFormats())}. Нажмите «Проверить».`
         : 'Нажмите «Проверить»: формирование комплекта доступно после успешной проверки.';
     }
-    if (state.phase === 'errors') return 'Исправьте ошибки в исходной книге или параметрах и повторите проверку.';
+    if (state.phase === 'errors') return 'Исправьте ошибки в исходной книге, шаблоне или параметрах и повторите проверку.';
     if (state.phase === 'ready' && !state.outDir.trim()) return `Чтобы сформировать ${what}, выберите папку результата.`;
     if (state.phase === 'ready') return `Проверка пройдена. Можно сформировать ${what}.`;
     if (state.phase === 'exported') {
@@ -397,7 +482,7 @@
       const title = state.exported
         ? `${filesOnly ? 'Сформированные файлы' : 'Файлы комплекта'} (${state.exported.dir}):`
         : filesOnly
-          ? 'Состав результата без паспорта — набор и структура в форматах CSV, XML и JSON:'
+          ? `Состав результата без паспорта — набор и структура в форматах с заданными шаблонами (${formatList(r.formats)}):`
           : `Состав комплекта, формат ${r.format.toUpperCase()}:`;
       replace(files, [el('div', { text: title }), el('ul', null, list.map((name) => el('li', { text: name })))]);
       files.hidden = false;
@@ -659,6 +744,258 @@
     $('btn-params').focus();
   }
 
+  // ── Редактор шаблона набора данных ───────────────────────────────────────
+
+  /** Сводка о шаблонах в шаге «Набор данных» и предупреждение, если нужного шаблона нет. */
+  function renderTemplateSummary() {
+    const parts = TEMPLATE_FORMATS.map((f) => `${f.toUpperCase()} — ${templateFields(f) > 0 ? `полей: ${templateFields(f)}` : 'не задан'}`);
+    $('template-summary').textContent = 'Шаблон набора данных: ' + parts.join(' · ');
+    const note = $('template-note');
+    if (templateFormats().length === 0) {
+      note.textContent = 'Шаблон набора данных не задан. Откройте редактор шаблона и заполните или загрузите шаблон хотя бы одного формата: из него берутся наименования, описания и имена полей.';
+      note.hidden = false;
+    } else if (!dataOnly() && templateFields(state.format) === 0) {
+      note.textContent = `Для конвертации с паспортом нужен шаблон выбранного формата: шаблон ${state.format.toUpperCase()} не задан.`;
+      note.hidden = false;
+    } else {
+      note.hidden = true;
+    }
+  }
+
+  /** Черновик редактора: шаблоны правятся в копии и попадают в состояние по кнопке «Применить». */
+  const editor = { draft: null, format: 'csv' };
+
+  function tplColumns(format) {
+    return editor.draft[format][0].length;
+  }
+
+  /** Показать хотя бы несколько пустых столбцов, чтобы было куда вводить. */
+  function tplPad(format) {
+    for (const row of editor.draft[format]) while (row.length < TEMPLATE_BLANK_COLUMNS) row.push('');
+  }
+
+  function tplStatus(level, text) {
+    const node = $('tpl-status');
+    node.hidden = !text;
+    node.className = 'status status-' + level + ' tpl-status';
+    node.textContent = text || '';
+  }
+
+  function tplCellId(r, c) {
+    return `tpl-cell-${r}-${c}`;
+  }
+
+  function tplUpdateCount() {
+    const format = editor.format;
+    const filled = trimTemplate(format, editor.draft[format])[0].length;
+    $('tpl-count').textContent = filled ? `Заполнено полей: ${filled}` : 'Шаблон не заполнен';
+    for (const f of TEMPLATE_FORMATS) {
+      const n = trimTemplate(f, editor.draft[f])[0].length;
+      $('tpl-tab-' + f).textContent = `${f.toUpperCase()}${n ? ` · ${n}` : ''}`;
+    }
+  }
+
+  function tplRenderGrid(focus) {
+    const format = editor.format;
+    const rows = editor.draft[format];
+    const ncols = tplColumns(format);
+    const head = [el('th', { class: 'tpl-rowhead', scope: 'col', text: 'Столбец набора данных' })];
+    for (let c = 0; c < ncols; c++) {
+      head.push(
+        el('th', { scope: 'col' }, el('div', { class: 'tpl-colhead' }, [
+          el('span', { text: colName(c) }),
+          el('button', { type: 'button', class: 'btn btn-small', text: '×', title: `Удалить столбец ${colName(c)}`, 'aria-label': `Удалить столбец ${colName(c)}`, 'data-remove': String(c) }),
+        ]))
+      );
+    }
+    head.push(el('th', { class: 'tpl-tail', scope: 'col' }, el('button', { type: 'button', class: 'btn btn-small', text: '+', title: 'Добавить столбец', 'aria-label': 'Добавить столбец', 'data-add': '1' })));
+    const body = TEMPLATE_ROWS[format].map((row, r) => {
+      const cells = [el('th', { class: 'tpl-rowhead', scope: 'row' }, [`${r + 1}. ${row.label}`, el('small', { text: row.hint })])];
+      for (let c = 0; c < ncols; c++) {
+        const input = el('input', { type: 'text', id: tplCellId(r, c), spellcheck: 'false', autocomplete: 'off', 'aria-label': `${row.label}, столбец ${colName(c)}`, 'data-r': String(r), 'data-c': String(c) });
+        input.value = rows[r][c];
+        cells.push(el('td', null, input));
+      }
+      cells.push(el('td', { class: 'tpl-tail' }));
+      return el('tr', null, cells);
+    });
+    replace($('tpl-grid'), [el('thead', null, el('tr', null, head)), el('tbody', null, body)]);
+    $('tpl-add').disabled = ncols >= MAX_TEMPLATE_FIELDS;
+    tplUpdateCount();
+    if (focus) {
+      const node = $(tplCellId(focus[0], focus[1]));
+      if (node) {
+        node.focus();
+        node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }
+  }
+
+  function tplSelect(format, focusTab) {
+    editor.format = format;
+    for (const f of TEMPLATE_FORMATS) {
+      const tab = $('tpl-tab-' + f);
+      const selected = f === format;
+      tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+      tab.tabIndex = selected ? 0 : -1;
+      if (selected && focusTab) tab.focus();
+    }
+    $('tpl-panel').setAttribute('aria-labelledby', 'tpl-tab-' + format);
+    $('tpl-note').textContent = TEMPLATE_NOTE[format];
+    $('tpl-clear').textContent = `Очистить шаблон ${format.toUpperCase()}`;
+    tplPad(format);
+    tplRenderGrid();
+  }
+
+  function tplAddColumn(focus) {
+    const format = editor.format;
+    if (tplColumns(format) >= MAX_TEMPLATE_FIELDS) return;
+    for (const row of editor.draft[format]) row.push('');
+    tplRenderGrid(focus ? [0, tplColumns(format) - 1] : null);
+  }
+
+  function tplRemoveColumn(c) {
+    const format = editor.format;
+    for (const row of editor.draft[format]) row.splice(c, 1);
+    tplPad(format);
+    tplRenderGrid([0, Math.min(c, tplColumns(format) - 1)]);
+  }
+
+  /** Вставка диапазона из табличного редактора: строки разделены переводом строки, ячейки — табуляцией. */
+  function tplPaste(event) {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || !input.dataset.r) return;
+    const text = (event.clipboardData && event.clipboardData.getData('text/plain')) || '';
+    if (!/[\t\n]/.test(text.replace(/\r?\n$/, ''))) return; // одна ячейка — обычная вставка
+    event.preventDefault();
+    const format = editor.format;
+    const rows = editor.draft[format];
+    const r0 = Number(input.dataset.r);
+    const c0 = Number(input.dataset.c);
+    const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
+    let skipped = false;
+    lines.forEach((line, i) => {
+      if (r0 + i >= rows.length) {
+        skipped = true;
+        return;
+      }
+      line.split('\t').forEach((value, j) => {
+        const c = c0 + j;
+        if (c >= MAX_TEMPLATE_FIELDS) return;
+        for (const row of rows) while (row.length <= c) row.push('');
+        rows[r0 + i][c] = value.trim();
+      });
+    });
+    tplRenderGrid([r0, c0]);
+    tplStatus(skipped ? 'warning' : 'idle', skipped ? `Вставлены первые строки: в шаблоне ${format.toUpperCase()} только ${rows.length} строки.` : '');
+  }
+
+  function openTemplateEditor() {
+    if (busy()) return;
+    editor.draft = Object.fromEntries(TEMPLATE_FORMATS.map((f) => [f, state.templates[f].map((row) => row.slice())]));
+    tplStatus('idle', '');
+    // Открывается шаблон выбранного формата, а без паспорта — первый заданный.
+    const start = !dataOnly() ? state.format : TEMPLATE_FORMATS.find((f) => templateFields(f) > 0) || 'csv';
+    tplSelect(start);
+    $('dlg-template').showModal();
+  }
+
+  function applyTemplates(event) {
+    event.preventDefault();
+    const next = trimTemplates(editor.draft);
+    const changed = JSON.stringify(next) !== JSON.stringify(state.templates);
+    state.templates = next;
+    $('dlg-template').close();
+    if (changed) {
+      api.saveSettings({ templates: next });
+      invalidate();
+    }
+    $('btn-template').focus();
+  }
+
+  async function tplLoad() {
+    const res = await api.loadTemplate(editor.format);
+    if (!res) return;
+    if (!res.ok) {
+      tplStatus('error', 'Ошибка: шаблон не загружен — ' + res.error.message);
+      return;
+    }
+    for (const f of res.loaded) editor.draft[f] = trimTemplate(f, res.templates[f]);
+    const list = formatList(res.loaded);
+    let text;
+    if (res.named) {
+      text = `Загружено из книги «${res.fileName}»: ${res.loaded.length > 1 ? 'шаблоны' : 'шаблон'} ${list}.`;
+    } else {
+      text = `Лист «${res.sheet}» книги «${res.fileName}» загружен как шаблон ${list}: в книге нет листов с именами CSV, JSON, XML.`;
+      if (res.otherSheets && res.otherSheets.length) text += ` Остальные листы не прочитаны: ${res.otherSheets.map((n) => '«' + n + '»').join(', ')}.`;
+    }
+    // Показывается загруженный шаблон: открытая вкладка, если она загружена, иначе первый загруженный формат.
+    tplSelect(res.loaded.includes(editor.format) ? editor.format : res.loaded[0]);
+    tplStatus('ok', text + ' Проверьте поля и нажмите «Применить».');
+  }
+
+  async function tplSave() {
+    const filled = trimTemplates(editor.draft);
+    if (TEMPLATE_FORMATS.every((f) => filled[f][0].length === 0)) {
+      tplStatus('warning', 'Сохранять нечего: ни один шаблон не заполнен.');
+      return;
+    }
+    const res = await api.saveTemplate(filled);
+    if (res.saved) tplStatus('ok', `Шаблон сохранён: ${res.path} (листы: ${formatList(res.formats)}).`);
+    else if (res.error) tplStatus('error', 'Ошибка: ' + res.error);
+  }
+
+  function bindTemplateEditor() {
+    $('btn-template').addEventListener('click', openTemplateEditor);
+    $('template-form').addEventListener('submit', applyTemplates);
+    $('tpl-cancel').addEventListener('click', () => $('dlg-template').close());
+    $('tpl-add').addEventListener('click', () => tplAddColumn(true));
+    $('tpl-load').addEventListener('click', tplLoad);
+    $('tpl-save').addEventListener('click', tplSave);
+    $('tpl-clear').addEventListener('click', () => {
+      editor.draft[editor.format] = TEMPLATE_ROWS[editor.format].map(() => []);
+      tplPad(editor.format);
+      tplRenderGrid([0, 0]);
+      tplStatus('idle', `Шаблон ${editor.format.toUpperCase()} очищен. Изменение вступит в силу после «Применить».`);
+    });
+    for (const f of TEMPLATE_FORMATS) $('tpl-tab-' + f).addEventListener('click', () => tplSelect(f));
+    $('tpl-tabs').addEventListener('keydown', (e) => {
+      const current = TEMPLATE_FORMATS.indexOf(editor.format);
+      let next = -1;
+      if (e.key === 'ArrowRight') next = (current + 1) % TEMPLATE_FORMATS.length;
+      else if (e.key === 'ArrowLeft') next = (current + TEMPLATE_FORMATS.length - 1) % TEMPLATE_FORMATS.length;
+      if (next >= 0) {
+        e.preventDefault();
+        tplSelect(TEMPLATE_FORMATS[next], true);
+      }
+    });
+    const grid = $('tpl-grid');
+    grid.addEventListener('input', (e) => {
+      const input = e.target;
+      if (!input.dataset || input.dataset.r === undefined) return;
+      editor.draft[editor.format][Number(input.dataset.r)][Number(input.dataset.c)] = input.value;
+      tplUpdateCount();
+    });
+    grid.addEventListener('click', (e) => {
+      const button = e.target.closest('button');
+      if (!button) return;
+      if (button.dataset.add) tplAddColumn(true);
+      else if (button.dataset.remove !== undefined) tplRemoveColumn(Number(button.dataset.remove));
+    });
+    grid.addEventListener('paste', tplPaste);
+    grid.addEventListener('keydown', (e) => {
+      // Enter в ячейке не применяет шаблон, а переводит на строку ниже (с последней строки — в следующий столбец).
+      if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement) || e.target.dataset.r === undefined) return;
+      e.preventDefault();
+      const r = Number(e.target.dataset.r);
+      const c = Number(e.target.dataset.c);
+      const nrows = TEMPLATE_ROWS[editor.format].length;
+      if (r + 1 < nrows) $(tplCellId(r + 1, c)).focus();
+      else if (c + 1 < tplColumns(editor.format)) $(tplCellId(0, c + 1)).focus();
+      else tplAddColumn(true);
+    });
+  }
+
   // ── Подробнее ────────────────────────────────────────────────────────────
 
   const TABS = ['passport', 'data', 'structure', 'check'];
@@ -707,7 +1044,7 @@
         passportNodes.push(table([{ text: 'property', mono: true }, { text: 'value', pre: true }], pv.meta.slice(1)));
       }
     } else if (r.mode === 'data') {
-      passportNodes.push(el('p', { class: 'note', text: 'Паспорт не выбран: meta.csv не формируется. Результат — файлы набора и структуры в форматах CSV, XML и JSON.' }));
+      passportNodes.push(el('p', { class: 'note', text: `Паспорт не выбран: meta.csv не формируется. Результат — файлы набора и структуры в форматах, для которых заданы шаблоны${r.formats.length ? ` (${formatList(r.formats)})` : ''}.` }));
     } else {
       passportNodes.push(el('p', { class: 'note note-warning', text: 'Паспорт не прочитан: см. вкладку «Проверка».' }));
     }
@@ -725,6 +1062,10 @@
             : `Показаны все записи набора: ${pv.totalRows}. Предпросмотр ограничен ${pv.previewLimit} записями.`,
         })
       );
+      const fromTemplate = Object.keys(pv.structures || {}).length > 0;
+      if (fromTemplate) {
+        dataNodes.push(el('p', { class: 'hint', text: `Заголовки столбцов — наименования из шаблона${r.formats.length > 1 ? ' ' + r.formats[0].toUpperCase() : ''}: они записываются в файлы вместо заголовков строки 1 книги.` }));
+      }
       dataNodes.push(
         table(
           [{ text: '№', num: true }].concat(pv.headers.map((h) => ({ text: h, pre: true }))),
@@ -736,19 +1077,33 @@
     }
     replace($('panel-data'), dataNodes);
 
-    // Структура
+    // Структура: по таблице на каждый формируемый формат — наименования и имена полей из его шаблона.
     const structNodes = [];
-    if (pv.structure.length) {
-      const structureNames = r.mode === 'data' ? r.outputs.filter((o) => o.role === 'structure').map((o) => o.name).join(', ') : r.files.structure;
-      structNodes.push(el('p', { class: 'note', text: `${r.mode === 'data' ? 'Файлы структуры' : 'Файл структуры'}: ${structureNames || 'имя не определено'}. Полей: ${pv.structure.length}. Идентификаторы f001… используются в форматах XML и JSON.` }));
-      structNodes.push(
-        table(
-          [{ text: '№', num: true }, { text: 'Идентификатор', mono: true }, { text: 'Заголовок (russian description)', pre: true }, { text: 'English description', pre: true }, { text: 'Формат', mono: true }],
-          pv.structure.map((s) => [String(s.n), s.id, s.ru, s.en, s.format])
-        )
-      );
+    const structures = pv.structures || {};
+    const shownFormats = r.formats.filter((f) => structures[f] && structures[f].length);
+    if (shownFormats.length) {
+      structNodes.push(el('p', { class: 'note', text: 'Наименования, описания и имена полей взяты из шаблона набора данных. Заголовки строки 1 книги в файлы не записываются.' }));
+      for (const f of shownFormats) {
+        const output = r.outputs.find((o) => o.role === 'structure' && o.format === f);
+        structNodes.push(el('p', { class: 'panel-title', text: `${f.toUpperCase()} — файл структуры ${output ? output.name : 'имя не определено'}, полей: ${structures[f].length}` }));
+        if (f === 'csv') {
+          structNodes.push(
+            table(
+              [{ text: '№', num: true }, { text: 'Столбец в книге', pre: true }, { text: 'russian description', pre: true }, { text: 'english description', pre: true }, { text: 'Формат', mono: true }],
+              structures[f].map((x, i) => [String(x.n), pv.sourceHeaders[i] || '', x.ru, x.en, x.format])
+            )
+          );
+        } else {
+          structNodes.push(
+            table(
+              [{ text: '№', num: true }, { text: f === 'xml' ? 'name' : 'Имя', mono: true }, { text: 'Столбец в книге', pre: true }, { text: f === 'xml' ? 'documentation ru' : 'title', pre: true }, { text: f === 'xml' ? 'documentation en' : 'description', pre: true }, { text: 'Формат', mono: true }],
+              structures[f].map((x, i) => [String(x.n), x.id, pv.sourceHeaders[i] || '', x.ru, x.en, x.format])
+            )
+          );
+        }
+      }
     } else {
-      structNodes.push(el('p', { class: 'note note-warning', text: 'Структура не определена: набор данных не прочитан.' }));
+      structNodes.push(el('p', { class: 'note note-warning', text: 'Структура не определена: набор данных не прочитан или не соответствует шаблону. См. вкладку «Проверка».' }));
     }
     replace($('panel-structure'), structNodes);
 
@@ -757,7 +1112,7 @@
     const checkNodes = [
       el('p', {
         class: 'note' + (r.ok ? '' : ' note-warning'),
-        text: `${r.ok ? 'Ошибок нет.' : r.mode === 'data' ? 'Ошибка: файлы не могут быть сформированы.' : 'Ошибка: комплект не может быть сформирован.'} ${r.mode === 'data' ? `Режим: ${r.modeTitle}; форматы: ${r.formats.map((x) => x.toUpperCase()).join(', ')}` : `Сценарий: ${r.scenarioTitle}; формат: ${r.format.toUpperCase()}`}; записей: ${c.records === null ? '—' : c.records}; полей: ${c.fields === null ? '—' : c.fields}; ошибок: ${c.errors}; предупреждений: ${c.warnings}.`,
+        text: `${r.ok ? 'Ошибок нет.' : r.mode === 'data' ? 'Ошибка: файлы не могут быть сформированы.' : 'Ошибка: комплект не может быть сформирован.'} ${r.mode === 'data' ? `Режим: ${r.modeTitle}; форматы: ${r.formats.length ? formatList(r.formats) : 'не определены'}` : `Сценарий: ${r.scenarioTitle}; формат: ${r.format.toUpperCase()}`}; записей: ${c.records === null ? '—' : c.records}; полей: ${c.fields === null ? '—' : c.fields}; ошибок: ${c.errors}; предупреждений: ${c.warnings}.`,
       }),
     ];
     if (r.labels && (r.labels.D || r.labels.S)) {
@@ -826,6 +1181,7 @@
       state.message = null;
       render();
     });
+    bindTemplateEditor();
     $('btn-params').addEventListener('click', openParams);
     $('params-form').addEventListener('submit', applyParams);
     $('params-cancel').addEventListener('click', () => $('dlg-params').close());
@@ -842,7 +1198,7 @@
     $('btn-details').addEventListener('click', openDetails);
     $('details-close').addEventListener('click', () => $('dlg-details').close());
     for (const t of TABS) $('tab-' + t).addEventListener('click', () => selectTab(t));
-    document.querySelector('.tabs').addEventListener('keydown', (e) => {
+    document.querySelector('#dlg-details .tabs').addEventListener('keydown', (e) => {
       const current = TABS.findIndex((t) => $('tab-' + t).getAttribute('aria-selected') === 'true');
       let next = -1;
       if (e.key === 'ArrowRight') next = (current + 1) % TABS.length;
@@ -885,6 +1241,7 @@
       state.params.scenario = saved.scenario;
       state.params.textColumns = saved.textColumns;
       state.params.standardUrl = saved.standardUrl;
+      state.templates = trimTemplates(saved.templates);
       const info = await api.appInfo();
       document.title = `${info.title} ${info.version}`;
     } catch (e) {
