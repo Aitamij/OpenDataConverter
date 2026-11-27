@@ -89,8 +89,19 @@ function normalizeTree(dir) {
 
 function renderUserGuide() {
   const { marked } = require('marked');
-  const md = fs.readFileSync(path.join(ROOT, 'docs', 'USER_GUIDE.md'), 'utf8');
-  const body = marked.parse(md, { gfm: true });
+  const docsDir = path.join(ROOT, 'docs');
+  const md = fs.readFileSync(path.join(docsDir, 'USER_GUIDE.md'), 'utf8');
+  const mime = { '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml' };
+  const body = marked.parse(md, { gfm: true }).replace(/<img([^>]*?)\ssrc="([^"]+)"([^>]*)>/g, (tag, pre, src, post) => {
+    if (/^(data:|https?:)/i.test(src)) return tag;
+    const imgPath = path.resolve(docsDir, src);
+    if (!fs.existsSync(imgPath)) return tag;
+    const ext = path.extname(imgPath).toLowerCase();
+    const type = mime[ext];
+    if (!type) return tag;
+    const b64 = fs.readFileSync(imgPath).toString('base64');
+    return `<img${pre} src="data:${type};base64,${b64}"${post}>`;
+  });
   return `<!doctype html>
 <html lang="ru">
 <head>
@@ -103,6 +114,7 @@ h1 { font-size: 1.6rem; } h2 { font-size: 1.25rem; margin-top: 2rem; border-bott
 code { font-family: ui-monospace, Consolas, "DejaVu Sans Mono", monospace; font-size: .875em; background: #f0f2f6; padding: .1em .3em; border-radius: 4px; }
 pre { background: #f0f2f6; padding: .75rem 1rem; border-radius: 6px; overflow: auto; } pre code { background: none; padding: 0; }
 table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .9rem; } th, td { border: 1px solid #d5d9e0; padding: .4rem .6rem; text-align: left; vertical-align: top; } th { background: #f0f2f6; }
+img { max-width: 100%; height: auto; border: 1px solid #d5d9e0; border-radius: 6px; margin: .75rem 0; display: block; }
 a { color: #164a96; }
 </style>
 </head>
